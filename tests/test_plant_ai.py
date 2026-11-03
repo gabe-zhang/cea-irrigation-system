@@ -11,7 +11,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from gui.modules.plant_ai import PlantAIDetector, PlantHealthResult, analyze_crop_health
+from cea_irrigation.vision.detector import PlantDetector
+from cea_irrigation.vision.analysis import PlantAnalysisResult, analyze_plant_crop
+from cea_irrigation.vision import overlays
 
 SAMPLE_DIR = Path(__file__).resolve().parent / "samples"
 
@@ -37,7 +39,7 @@ def test_detection_iom_suppresses_nested_same_class_only():
                 [0.30, 0.10, 0.10, 0.10, 0.08, 0.00],
             ]], dtype=np.float32)
 
-    detector = object.__new__(PlantAIDetector)
+    detector = object.__new__(PlantDetector)
     detector.confidence_threshold = 0.10
     detector.is_available = True
     detector.interpreter = FakeInterpreter()
@@ -53,12 +55,12 @@ def test_detection_iom_suppresses_nested_same_class_only():
 
 # --- 1. Unit Tests for Canopy Stress Analysis (CI-ready, runs without hardware) ---
 
-def test_analyze_crop_health_healthy():
+def test_analyze_plant_crop_healthy():
     """Verify that a vibrant green crop patch is classified as HEALTHY."""
     crop = np.zeros((100, 100, 3), dtype=np.uint8)
     crop[:, :] = (30, 200, 40)
 
-    status, h_pct, c_pct, mean_hue, color, _ = analyze_crop_health(crop)
+    status, h_pct, c_pct, mean_hue, color, _ = analyze_plant_crop(crop)
     assert status == "HEALTHY"
     assert h_pct >= 90.0
     assert c_pct < 10.0
@@ -66,39 +68,39 @@ def test_analyze_crop_health_healthy():
     assert color == (30, 210, 30)
 
 
-def test_analyze_crop_health_chlorosis():
+def test_analyze_plant_crop_chlorosis():
     """Verify that a yellowing/chlorotic crop patch is classified as YELLOWING WARNING."""
     crop = np.zeros((100, 100, 3), dtype=np.uint8)
     # BGR -> HSV (30, 227, 180), within the yellow foliage hue and S/V limits.
     crop[:, :] = (20, 180, 180)
 
-    status, h_pct, c_pct, mean_hue, color, _ = analyze_crop_health(crop)
+    status, h_pct, c_pct, mean_hue, color, _ = analyze_plant_crop(crop)
     assert status == "YELLOWING WARNING"
     assert c_pct >= 50.0
     assert color == (0, 180, 255)
 
 
-def test_analyze_crop_health_brown_excluded():
+def test_analyze_plant_crop_brown_excluded():
     """Verify that a brown/desiccated crop patch is NOT included in foliage and returns NO VEGETATION."""
     crop = np.zeros((100, 100, 3), dtype=np.uint8)
     crop[:, :] = (30, 80, 150)  # Low-hue brownish color
 
-    status, h_pct, c_pct, mean_hue, color, coverage = analyze_crop_health(crop)
+    status, h_pct, c_pct, mean_hue, color, coverage = analyze_plant_crop(crop)
     # Brown pixels must not count as foliage -- result is NO VEGETATION or low coverage
     assert status in ("NO VEGETATION", "HEALTHY", "YELLOWING WARNING")
     # Specifically this brown pixel (H~9 in OpenCV HSV) falls outside [18,88], so no foliage
     assert coverage == 0.0 or status == "NO VEGETATION"
 
 
-def test_analyze_crop_health_empty_and_small():
+def test_analyze_plant_crop_empty_and_small():
     """Verify edge cases like empty, None, or tiny crops return safely as NO VEGETATION."""
-    assert analyze_crop_health(None)[0] == "NO VEGETATION"
-    assert analyze_crop_health(np.zeros((2, 2, 3), dtype=np.uint8))[0] == "NO VEGETATION"
+    assert analyze_plant_crop(None)[0] == "NO VEGETATION"
+    assert analyze_plant_crop(np.zeros((2, 2, 3), dtype=np.uint8))[0] == "NO VEGETATION"
 
 
 def test_plant_ai_disconnected_tpu():
     """Verify Plant AI returns empty results and informs on UI when Coral TPU is disconnected (no CPU fallback)."""
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     assert detector.confidence_threshold == 0.10
     detector.is_available = False  # Simulate TPU disconnected
 
@@ -110,18 +112,18 @@ def test_plant_ai_disconnected_tpu():
     assert latency == 0.0
 
     # UI overlay must clearly indicate TPU Disconnected
-    annotated = detector.draw_overlay(frame, results, latency)
+    annotated = overlays.draw_overlay(frame, results, latency, tpu_available=detector.is_available)
     assert annotated.shape == frame.shape
 
 
 def test_draw_full_frame_heatmap_dimmed_background():
     """Verify full-frame heatmap dims non-foliage background and colorizes foliage."""
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     frame = np.full((100, 100, 3), 200, dtype=np.uint8)  # Gray background
     # Vibrant green plant foliage patch in center
     frame[30:70, 30:70] = (30, 200, 40)
 
-    out = detector.draw_full_frame_heatmap(frame)
+    out = overlays.draw_full_frame_heatmap(frame, tpu_available=detector.is_available)
     assert out.shape == frame.shape
     # Background pixel (e.g. at 10, 10) must be dimmed from 200 down to ~80
     assert out[10, 10, 0] < 120
@@ -133,7 +135,7 @@ def test_draw_full_frame_heatmap_dimmed_background():
 
 def test_draw_full_frame_heatmap_excludes_brown_and_white():
     """Verify that heatmap strictly excludes brown soil and white/bright backgrounds."""
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
 
     # White tray / specular reflection: high V, low S
@@ -145,7 +147,7 @@ def test_draw_full_frame_heatmap_excludes_brown_and_white():
     # Stressed yellow plant (Hue in [29, 34], high S, moderate V):
     frame[70:100, 70:100] = (20, 180, 180)
 
-    out = detector.draw_full_frame_heatmap(frame, dim_background=True)
+    out = overlays.draw_full_frame_heatmap(frame, dim_background=True, tpu_available=detector.is_available)
 
     # White tray region should be dimmed, NOT colorized by heatmap (245 * 0.4 = 98)
     assert np.all(out[15, 15] < 120)
@@ -162,29 +164,29 @@ def test_draw_full_frame_heatmap_excludes_brown_and_white():
 
 def test_draw_both_ai_and_heatmap_no_interaction():
     """Verify that when both AI and Heatmap are active, bboxes are drawn and heatmap covers full frame."""
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     frame = np.full((200, 200, 3), 200, dtype=np.uint8)
     frame[50:150, 50:150] = (30, 200, 40)
 
-    res = PlantHealthResult(
+    res = PlantAnalysisResult(
         bbox=(50, 50, 100, 100),
         label="Potted Plant",
         confidence=0.85,
         status="HEALTHY",
         healthy_pct=90.0,
-        chlorosis_pct=5.0,
+        yellowing_pct=5.0,
         mean_hue=55.0,
         color_bgr=(30, 210, 30),
         canopy_coverage=75.0,
     )
 
     # 1. Full frame heatmap with dimmed background
-    hmap = detector.draw_full_frame_heatmap(frame, latency_ms=15.0, show_hud=False)
+    hmap = overlays.draw_full_frame_heatmap(frame, latency_ms=15.0, show_hud=False, tpu_available=detector.is_available)
     # Background outside bbox is dimmed
     assert hmap[10, 10, 0] < 120
 
     # 2. AI overlay drawn on top with show_bbox=True
-    out = detector.draw_overlay(hmap, [res], latency_ms=15.0, show_bbox=True)
+    out = overlays.draw_overlay(hmap, [res], latency_ms=15.0, show_bbox=True, tpu_available=detector.is_available)
     assert out.shape == frame.shape
     # Bounding box edge at by=50, bx=50 should have bbox color
     assert out[50, 50, 0] == 30 or out[50, 50, 1] == 210 or out[50, 50, 2] == 30
@@ -194,8 +196,8 @@ def test_draw_both_ai_and_heatmap_no_interaction():
 
 @pytest.mark.coral
 def test_coral_plant_ai_initialization():
-    """Verify PlantAIDetector initializes with Coral TPU hardware."""
-    detector = PlantAIDetector()
+    """Verify PlantDetector initializes with Coral TPU hardware."""
+    detector = PlantDetector()
     assert detector.is_available is True, "Expected Coral Edge TPU to be available"
     assert detector.interpreter is not None
 
@@ -203,7 +205,7 @@ def test_coral_plant_ai_initialization():
 @pytest.mark.coral
 def test_coral_plant_ai_inference_latency():
     """Benchmark end-to-end detection and health analysis on Coral Edge TPU."""
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     assert detector.is_available is True
 
     frame = np.full((480, 640, 3), (180, 180, 180), dtype=np.uint8)
@@ -226,7 +228,7 @@ def test_coral_real_plant_sample_images():
     sample_files = sorted(list(SAMPLE_DIR.glob("*.jpg")))
     assert len(sample_files) >= 1, f"Expected at least 1 real sample image in {SAMPLE_DIR}"
 
-    detector = PlantAIDetector()
+    detector = PlantDetector()
     assert detector.is_available is True
 
     output_dir = BASE_DIR / "Data" / "plant_ai_outputs"
@@ -238,14 +240,14 @@ def test_coral_real_plant_sample_images():
         assert img is not None, f"Failed to read image {img_path}"
 
         results, lat = detector.detect_and_analyze(img)
-        annotated = detector.draw_overlay(img, results, lat)
+        annotated = overlays.draw_overlay(img, results, lat, tpu_available=detector.is_available)
 
         out_path = output_dir / f"eval_{img_path.name}"
         cv2.imwrite(str(out_path), annotated)
 
         print(f"Image: {img_path.name:<38} | Detections: {len(results)} | Latency: {lat:.1f} ms")
         for idx, res in enumerate(results):
-            print(f"  [#{idx+1}] {res.label:<16} Status={res.status:<18} H={res.healthy_pct:.1f}% C={res.chlorosis_pct:.1f}% Conf={res.confidence*100:.1f}%")
+            print(f"  [#{idx+1}] {res.label:<16} Status={res.status:<18} H={res.healthy_pct:.1f}% C={res.yellowing_pct:.1f}% Conf={res.confidence*100:.1f}%")
 
         assert len(results) >= 1, f"Expected at least 1 detection for {img_path.name}"
         assert out_path.exists()

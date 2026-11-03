@@ -8,7 +8,7 @@ Covers:
 5. Manual clean frame capture guarantee (no burned AI overlays).
 6. Real-time irrigation ticker (three fresh checks, AUTO gate).
 7. Automatic watering monitor (per-channel activation, target cutoff, 60s safety timeout).
-8. PlotWindow dynamic range switching (trace callback, static Matplotlib in-place rendering).
+8. TelemetryPlotWindow dynamic range switching (trace callback, static Matplotlib in-place rendering).
 9. Shutdown cleanup (canceling all background jobs and safety shutoff).
 """
 
@@ -23,15 +23,16 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-import gui.psc_irr_gui as psc_mod
-from gui.psc_irr_gui import (
+import cea_irrigation.ui.main_window as psc_mod
+from cea_irrigation.ui import plots
+from cea_irrigation.telemetry import read_historical_telemetry
+from cea_irrigation.settings import parse_interval_to_ms
+from cea_irrigation.ui.plots import TelemetryPlotWindow
+from cea_irrigation.ui.main_window import (
     MainWindow,
-    PlotWindow,
     MAX_WATERING_SEC,
     AUTO_TARGET_PCT,
     SOIL_WATER_SETPOINT,
-    parse_interval_to_ms,
-    read_historical_telemetry,
 )
 
 
@@ -189,6 +190,7 @@ def test_read_historical_telemetry_corrupt_and_edge_cases(tmp_path):
 def test_periodic_data_logger(headless_gui, tmp_path, monkeypatch):
     app = headless_gui
     monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path)
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", tmp_path)
 
     app.telemetry = {
         "soil": [400, 410, 420, 430],
@@ -362,11 +364,12 @@ def test_auto_watering_safety_timeout(headless_gui, tmp_path, monkeypatch):
         assert app.safety.locked
 
 
-# --- 6. PlotWindow Dynamic Range Switching Tests ---
+# --- 6. TelemetryPlotWindow Dynamic Range Switching Tests ---
 
 def test_plot_window_range_trace_switching(headless_gui, tmp_path, monkeypatch):
     app = headless_gui
     monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path)
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", tmp_path)
 
     # Populate temporary telemetry CSV
     header = (
@@ -381,9 +384,9 @@ def test_plot_window_range_trace_switching(headless_gui, tmp_path, monkeypatch):
         encoding="utf-8"
     )
 
-    plotter = PlotWindow(app, lambda: app.telemetry, range_var=app.plot_range_var)
+    plotter = TelemetryPlotWindow(app, lambda: app.telemetry, range_var=app.plot_range_var)
 
-    # 1. Open PlotWindow in default "min" mode
+    # 1. Open TelemetryPlotWindow in default "min" mode
     assert app.plot_range_var.get() == "min"
     plotter.toggle(True)
     assert plotter.window is not None
@@ -411,9 +414,10 @@ def test_plot_window_range_trace_switching(headless_gui, tmp_path, monkeypatch):
 
 
 def test_plot_window_individual_pump_bars(headless_gui, tmp_path, monkeypatch):
-    """Verify that PlotWindow displays individual bars per pump, not a single combined bar."""
+    """Verify that TelemetryPlotWindow displays individual bars per pump, not a single combined bar."""
     app = headless_gui
     monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path)
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", tmp_path)
 
     header = (
         "timestamp,soil1_raw,soil2_raw,soil3_raw,soil4_raw,"
@@ -433,7 +437,7 @@ def test_plot_window_individual_pump_bars(headless_gui, tmp_path, monkeypatch):
         encoding="utf-8"
     )
 
-    plotter = PlotWindow(app, lambda: app.telemetry, range_var=app.plot_range_var)
+    plotter = TelemetryPlotWindow(app, lambda: app.telemetry, range_var=app.plot_range_var)
     app.plot_range_var.set("day")
     plotter.toggle(True)
 

@@ -20,241 +20,45 @@
 
 from __future__ import annotations
 
-import csv
-import logging
-import os
-from datetime import date, datetime, timedelta
 from pathlib import Path
-import signal
 import sys
+
+# Resolve the real source when launched through the PSC Desktop symlink.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from cea_irrigation.app import main
+    if __name__ == "__main__":
+        main()
+        raise SystemExit(0)
+
+import logging
+from datetime import date, datetime
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, ttk
-
-# Preserve the supported direct-script launch alongside python -m gui.psc_irr_gui.
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.logging_config import configure_logging, install_exception_hooks, DEFAULT_LOG_DIR
-from scripts.gui_watchdog import GuiWatchdog
-from scripts.safety_state import SafetyState, SAFETY_TAGS
-
-logger = logging.getLogger("cea_irrigation.gui")
-try:
-    from tkcalendar import Calendar
-except ImportError:
-    Calendar = None
-
-
+from tkinter import filedialog
 import cv2
-import matplotlib
-matplotlib.use("TkAgg")
-import matplotlib.animation as animation
-import matplotlib.dates as mdates
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 import numpy as np
 from PIL import Image, ImageTk
 import serial
 import serial.tools.list_ports
 
-try:
-    from gui.modules.arducam import Camera
-    from gui.modules.plant_ai import PlantAIDetector
-except (ImportError, ModuleNotFoundError):
-    from modules.arducam import Camera
-    from modules.plant_ai import PlantAIDetector
+from cea_irrigation.camera import Camera
+from cea_irrigation.vision.detector import PlantDetector
+from cea_irrigation.vision import overlays
+from cea_irrigation.safety_state import SafetyState, SAFETY_TAGS
+from cea_irrigation.settings import (
+    DATA_DIR, TELEMETRY_DIR, IMAGES_DIR, AUTO_WATERING_DIR,
+    BAUDRATE, SOIL_WATER_SETPOINT, AUTO_TARGET_PCT, MAX_WATERING_SEC,
+    AUTO_CHECK_INTERVAL_MS, AUTO_START_READINGS, WATERING_RECORD_EVERY,
+    PAN_MIN, PAN_MAX, TILT_MIN, TILT_MAX, PAN_HOME, TILT_HOME, GIMBAL_STEP,
+    parse_interval_to_ms,
+)
+from cea_irrigation.telemetry import parse_telemetry_line, raw_to_moisture, write_telemetry_csv
+from cea_irrigation.ui.widgets import style_dropdown, Calendar, DateRangePicker, range_date_label
+from cea_irrigation.ui.plots import TelemetryPlotWindow, AIR_TEMP_COLOR, DARK_YELLOW, HUMIDITY_COLOR, LIGHT_COLOR, OUTPUT_FONT
 
-# Plot styling
-AIR_TEMP_COLOR = "#d62728"
-HUMIDITY_COLOR = "#00838f"
-LIGHT_COLOR = "#FFD700"
-DARK_YELLOW = "#B8860B"
-LIGHT_AXIS_MAX_LUX = 4000
-OUTPUT_FONT = ("arial", 28, "bold")
-SENSOR_DOTS = {"marker": "o", "linestyle": "None", "markersize": 4}
-
-# Constants & Soil Calibration
-BAUDRATE = 9600
-SOIL_WATER_SETPOINT = 40.0  # Auto irrigation starts below this moisture %
-AUTO_TARGET_PCT = 80.0  # Auto irrigation stops at this moisture %
-MAX_WATERING_SEC = 60  # hard safety timeout
-AUTO_CHECK_INTERVAL_MS = 2000
-AUTO_START_READINGS = 3
-WATERING_RECORD_EVERY = 2  # Save every second fresh telemetry update during watering.
-PUMP_FLOW_RATE_LPH = 500.0  # Pump flow rate: 500 L/Hour
-PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_LPH / 3600.0  # ~0.13889 Liters/Second
-DRY_BASELINES = [432.0, 408.0, 427.0, 424.0]
-WET_BASELINES = [136.0, 92.0, 159.0, 160.0]
-
-DATA_DIR = Path("Data")
-TELEMETRY_DIR = DATA_DIR / "telemetry"
-IMAGES_DIR = DATA_DIR / "images"
-AUTO_WATERING_DIR = IMAGES_DIR / "auto_watering"
-
-for _p in (DATA_DIR, TELEMETRY_DIR, IMAGES_DIR, AUTO_WATERING_DIR):
-    _p.mkdir(parents=True, exist_ok=True)
-
-# Hardware Safety Bounds and Home
-PAN_MIN, PAN_MAX = 0, 130
-TILT_MIN, TILT_MAX = 0, 60
-PAN_HOME, TILT_HOME = 55, 30
-GIMBAL_STEP = 5  # degrees per nudge click
-
-# Interval mapping
-DATA_INTERVAL_MAP = {"10s": 10_000, "1min": 60_000, "1hr": 3_600_000}
-IMAGE_INTERVAL_MAP = {"1sec": 1_000, "1min": 60_000, "1hr": 3_600_000, "1day": 86_400_000}
-
-
-def style_dropdown(widget: tk.OptionMenu, variable: tk.StringVar) -> None:
-    """Decorate the selected label while leaving menu values and callbacks intact."""
-    display = tk.StringVar(widget)
-
-    def refresh(*_args):
-        display.set(f"{variable.get()} ▼")
-
-    trace = variable.trace_add("write", refresh)
-    widget.configure(indicatoron=False, textvariable=display)
-    # Keep the display variable alive and remove its source trace with the widget.
-    widget._arrow_display = display
-    widget.bind("<Destroy>", lambda event: variable.trace_remove("write", trace)
-                if event.widget is widget else None, add="+")
-    refresh()
-
-
-def legend_strokes(artists):
-    """Keep legend samples readable independently of sensor dot sizes."""
-    return [Line2D([], [], color=a.get_color(), label=a.get_label(),
-                   linestyle="-", marker="None", linewidth=3) for a in artists]
-
-
-def parse_interval_to_ms(val: str, default_ms: int = 10_000) -> int:
-    """Parse interval string into milliseconds.
-    
-    Supports '10s', '1min', '1hr', 'sec', 'min', 'hr', 'day', etc.
-    """
-    if not val:
-        return default_ms
-    s = str(val).strip().lower()
-    mapping = {
-        "1sec": 1_000,
-        "sec": 1_000,
-        "1s": 1_000,
-        "10s": 10_000,
-        "1min": 60_000,
-        "min": 60_000,
-        "1m": 60_000,
-        "1hr": 3_600_000,
-        "hr": 3_600_000,
-        "1h": 3_600_000,
-        "1day": 86_400_000,
-        "day": 86_400_000,
-        "24hr": 86_400_000,
-    }
-    return mapping.get(s, default_ms)
-
-
-def _safe_float(val: str | None) -> float | None:
-    """Convert string to float, treating 'null', 'none', 'nan', or empty as None."""
-    if val is None:
-        return None
-    s = str(val).strip().lower()
-    if not s or s in ("null", "none", "nan"):
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
-
-
-def _safe_int(val: str | None) -> int | None:
-    """Convert string to int, treating 'null', 'none', 'nan', or empty as None."""
-    if val is None:
-        return None
-    s = str(val).strip().lower()
-    if not s or s in ("null", "none", "nan"):
-        return None
-    try:
-        return int(float(s))
-    except ValueError:
-        return None
-
-
-def parse_telemetry_line(raw_line: str) -> dict | None:
-    """Parse tagged CSV telemetry string into a dictionary."""
-    line = raw_line.strip()
-    if not line or line.lower().startswith(("soil1,", "format:", "status:", "ack:", "err:")):
-        return None
-
-    tokens = [t.strip() for t in line.split(",")]
-    if "soil" not in [t.lower() for t in tokens]:
-        return None
-
-    data = {
-        "soil": [None, None, None, None],
-        "soil_temp": None,
-        "temp": None,
-        "humidity": None,
-        "light": None,
-        "relays": "0000",
-        "pan": PAN_HOME,
-        "tilt": TILT_HOME,
-    }
-    try:
-        i, n = 0, len(tokens)
-        while i < n:
-            tag = tokens[i].lower()
-            if tag == "soil":
-                soil_vals, j = [], i + 1
-                while j < n and len(soil_vals) < 4:
-                    if tokens[j].lower() in ("soil_temp", "temp", "air_temp", "humi", "humidity", "light", "relays", "pan", "tilt", *SAFETY_TAGS):
-                        break
-                    soil_vals.append(_safe_int(tokens[j]))
-                    j += 1
-                data["soil"] = soil_vals + [None] * (4 - len(soil_vals))
-                i = j
-            elif tag == "soil_temp" and i + 1 < n:
-                data["soil_temp"] = _safe_float(tokens[i + 1])
-                i += 2
-            elif tag in ("temp", "air_temp") and i + 1 < n:
-                data["temp"] = _safe_float(tokens[i + 1])
-                i += 2
-            elif tag in ("humi", "humidity") and i + 1 < n:
-                data["humidity"] = _safe_float(tokens[i + 1])
-                i += 2
-            elif tag == "light" and i + 1 < n:
-                data["light"] = _safe_int(tokens[i + 1])
-                i += 2
-            elif tag == "relays" and i + 1 < n:
-                data["relays"] = tokens[i + 1].strip()
-                i += 2
-            elif tag == "pan" and i + 1 < n:
-                data["pan"] = _safe_int(tokens[i + 1])
-                i += 2
-            elif tag == "tilt" and i + 1 < n:
-                data["tilt"] = _safe_int(tokens[i + 1])
-                i += 2
-            elif tag in SAFETY_TAGS and i + 1 < n:
-                data[tag] = tokens[i + 1]
-                i += 2
-            else:
-                i += 1
-        return data
-    except Exception:
-        return None
-
-
-def raw_to_moisture(raw: float | int | None, ch: int) -> float | None:
-    """Convert raw soil ADC to 0-100% moisture percentage using two-point dry/wet calibration."""
-    if raw is None:
-        return None
-    dry = DRY_BASELINES[ch] if ch < len(DRY_BASELINES) else (sum(DRY_BASELINES) / len(DRY_BASELINES))
-    wet = WET_BASELINES[ch] if ch < len(WET_BASELINES) else (sum(WET_BASELINES) / len(WET_BASELINES))
-    if dry == wet:
-        return 0.0
-    pct = ((dry - float(raw)) / (dry - wet)) * 100.0
-    return max(0.0, min(100.0, pct))
+logger = logging.getLogger("cea_irrigation.gui")
 
 
 def find_arduino_port() -> str | None:
@@ -268,722 +72,6 @@ def find_arduino_port() -> str | None:
         if any(k in dev for k in ("arduino", "serial", "ch340", "cp210", "ftdi", "ttyacm", "ttyusb")):
             return p.device
     return ports[0].device if ports else None
-
-
-def telemetry_range_bounds(
-    mode: str, now: datetime, start_date: date | None = None,
-    end_date: date | None = None,
-) -> tuple[datetime, datetime]:
-    """Resolve the same bounds for filtering, plot limits, and date labels."""
-    mode = mode.strip().lower()
-    if mode == "day":
-        return (datetime.combine(now.date(), datetime.min.time()),
-                datetime.combine(now.date(), datetime.max.time()))
-    if mode in ("week", "month"):
-        return now - timedelta(days=7 if mode == "week" else 30), now
-    if mode == "period":
-        start_date, end_date = start_date or now.date(), end_date or now.date()
-        if start_date > end_date:
-            raise ValueError("Period start date must not be after end date")
-        return (datetime.combine(start_date, datetime.min.time()),
-                datetime.combine(end_date, datetime.max.time()))
-    raise ValueError(f"Unknown telemetry range: {mode}")
-
-
-VISIBLE_DATE_FORMAT = "%m/%d/%Y"
-
-
-def visible_date(value: date | datetime) -> str:
-    return value.strftime(VISIBLE_DATE_FORMAT)
-
-
-def range_date_label(mode: str, now: datetime, start_date=None, end_date=None) -> str:
-    if mode == "min":
-        return ""
-    first, last = telemetry_range_bounds(mode, now, start_date, end_date)
-    if mode == "day":
-        return visible_date(first)
-    return f"{visible_date(first)} – {visible_date(last)}"
-
-
-class PeriodRangePicker(tk.Toplevel):
-    """One nonmodal calendar with draft dates committed only on Apply."""
-
-    def __init__(self, master, start: date, end: date, on_apply, anchor):
-        super().__init__(master)
-        self.withdraw()
-        self.title("Select period")
-        self.resizable(False, False)
-        self.on_apply = on_apply
-        self.draft_start = self.draft_end = None
-        self.committed_start, self.committed_end = start, end
-        self.status = tk.StringVar(self, value="Choose start date")
-        tk.Label(self, textvariable=self.status, font=("arial", 16, "bold"),
-                 pady=8).pack(fill=tk.X)
-        self.calendar = Calendar(
-            self, selectmode="day", year=start.year, month=start.month, day=start.day,
-            date_pattern="mm/dd/yyyy", font=("arial", 16), showweeknumbers=False,
-        )
-        self.calendar.pack(padx=10, pady=4)
-        self.calendar.tag_config("range", background="#dce6ff", foreground="#212529")
-        self.calendar.tag_config("endpoint", background="#4361ee", foreground="white")
-        # tkcalendar exposes navigation widgets internally; these are the same
-        # touch adjustments used by the previous calendar controls.
-        style = ttk.Style(self)
-        for button in (self.calendar._l_month, self.calendar._r_month,
-                       self.calendar._l_year, self.calendar._r_year):
-            button.configure(width=3)
-            style.configure(button.cget("style"), arrowsize=24, padding=(10, 10))
-            button.pack_configure(ipadx=12, ipady=10)
-        self.calendar.bind("<<CalendarSelected>>", self._on_selected)
-        self.calendar.bind("<<CalendarMonthChanged>>", lambda _e: self._highlight())
-        buttons = tk.Frame(self)
-        buttons.pack(fill=tk.X, padx=10, pady=10)
-        self.apply_button = tk.Button(
-            buttons, text="Apply", state=tk.DISABLED, command=self.apply,
-            font=("arial", 16, "bold"), padx=18, pady=10,
-        )
-        self.apply_button.pack(side=tk.RIGHT)
-        tk.Button(buttons, text="Cancel", command=self.destroy,
-                  font=("arial", 16), padx=18, pady=10).pack(side=tk.LEFT)
-        self.bind("<Escape>", lambda _e: self.destroy())
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
-        self.calendar.selection_clear()
-        self._highlight()
-        self.update_idletasks()
-        parent = getattr(getattr(master, "plotter", None), "window", None)
-        if parent is None or not parent.winfo_exists():
-            parent = master
-        if parent.winfo_viewable():
-            self.transient(parent)
-        width, height = self.winfo_reqwidth(), self.winfo_reqheight()
-        left, top = max(0, master.winfo_rootx()), max(0, master.winfo_rooty())
-        right = min(self.winfo_screenwidth(), master.winfo_rootx() + master.winfo_width())
-        bottom = min(self.winfo_screenheight(), master.winfo_rooty() + master.winfo_height())
-        x = max(left, min(anchor.winfo_rootx(), right - width))
-        y = max(top, min(anchor.winfo_rooty() + anchor.winfo_height(), bottom - height))
-        self.geometry(f"+{x}+{y}")
-        self.deiconify()
-        self.lift()
-        self.focus_set()
-
-    def _on_selected(self, _event=None):
-        selected = self.calendar.selection_get()
-        if selected is not None:
-            self.select_date(selected)
-
-    def select_date(self, selected: date):
-        if self.draft_start is None or self.draft_end is not None:
-            self.draft_start, self.draft_end = selected, None
-            self.status.set(f"Start: {visible_date(selected)} · Choose end date")
-            self.apply_button.configure(state=tk.DISABLED)
-        else:
-            self.draft_start, self.draft_end = sorted((self.draft_start, selected))
-            self.status.set(f"{visible_date(self.draft_start)} – {visible_date(self.draft_end)}")
-            self.apply_button.configure(state=tk.NORMAL)
-        self.calendar.selection_clear()
-        self._highlight()
-
-    def _highlight(self):
-        self.calendar.calevent_remove("all")
-        first = self.draft_start or self.committed_start
-        last = (self.draft_end or first) if self.draft_start else self.committed_end
-        # Only tag the displayed month and neighboring days, so even a range
-        # spanning many years takes a bounded amount of work on the Tk thread.
-        month, year = self.calendar.get_displayed_month()
-        month_start = date(year, month, 1)
-        next_month = (month_start + timedelta(days=32)).replace(day=1)
-        current = max(first, month_start - timedelta(days=7))
-        stop = min(last, next_month + timedelta(days=7))
-        while current <= stop:
-            tag = "endpoint" if current in (first, last) else "range"
-            self.calendar.calevent_create(current, "", tags=[tag])
-            current += timedelta(days=1)
-
-    def apply(self):
-        if self.draft_start is None or self.draft_end is None:
-            return
-        self.on_apply(self.draft_start, self.draft_end)
-        self.destroy()
-
-
-def read_historical_telemetry(
-    telemetry_dir: Path,
-    range_mode: str,
-    now: datetime | None = None,
-    start_date: date | None = None,
-    end_date: date | None = None,
-) -> dict:
-    """Read telemetry CSV records for a live-relative or inclusive calendar range.
-
-    Returns:
-        dict with keys: 'timestamps', 'moisture', 'soil_temp', 'air_temp',
-        'humidity', 'light', 'pump_volumes', 'pump_events'
-    """
-    if now is None:
-        now = datetime.now()
-
-    mode = range_mode.strip().lower()
-    cutoff, end_cutoff = telemetry_range_bounds(mode, now, start_date, end_date)
-
-    timestamps: list[datetime] = []
-    moistures: list[list[float | None]] = [[], [], [], []]
-    soil_temps: list[float | None] = []
-    air_temps: list[float | None] = []
-    humidities: list[float | None] = []
-    light_levels: list[float | None] = []
-    pump_volumes: list[list[float]] = [[], [], [], []]
-    pump_events: list[dict] = []
-
-    if not telemetry_dir.exists():
-        return {
-            "timestamps": timestamps,
-            "moisture": moistures,
-            "soil_temp": soil_temps,
-            "air_temp": air_temps,
-            "humidity": humidities,
-            "light": light_levels,
-            "pump_volumes": pump_volumes,
-            "pump_events": pump_events,
-        }
-
-    csv_files = sorted(telemetry_dir.glob("telemetry_*.csv"))
-    rows: list[tuple[datetime, list[float | None], float | None, float | None, float | None, float | None, str]] = []
-
-    for fpath in csv_files:
-        try:
-            with fpath.open("r", encoding="utf-8", errors="replace") as f:
-                reader = csv.reader(f)
-                header = next(reader, None)
-                if not header:
-                    continue
-                for row in reader:
-                    if not row or len(row) < 12:
-                        continue
-                    ts_str = row[0].strip()
-                    dt = None
-                    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
-                        try:
-                            dt = datetime.strptime(ts_str, fmt)
-                            break
-                        except ValueError:
-                            pass
-                    if dt is None or dt < cutoff:
-                        continue
-                    if end_cutoff is not None and dt > end_cutoff:
-                        continue
-                    
-                    m1 = _safe_float(row[5])
-                    m2 = _safe_float(row[6])
-                    m3 = _safe_float(row[7])
-                    m4 = _safe_float(row[8])
-                    st = _safe_float(row[9])
-                    at = _safe_float(row[10])
-                    rh = _safe_float(row[11])
-                    light = _safe_float(row[12]) if len(row) > 12 else None
-                    relays_str = row[13].strip() if len(row) > 13 else "0000"
-                    rows.append((dt, [m1, m2, m3, m4], st, at, rh, light, relays_str))
-        except Exception:
-            logger.exception("Cannot read telemetry history", extra={"event": "telemetry.history_read_failed", "context": {"path": fpath}})
-
-    rows.sort(key=lambda x: x[0])
-    active_runs: dict[int, dict] = {}
-
-    for idx, (dt, m_list, st, at, rh, light, r_str) in enumerate(rows):
-        timestamps.append(dt)
-        for i in range(4):
-            moistures[i].append(m_list[i])
-        soil_temps.append(st)
-        air_temps.append(at)
-        humidities.append(rh)
-        light_levels.append(light)
-
-        if idx > 0:
-            dt_step = (dt - rows[idx - 1][0]).total_seconds()
-            if dt_step < 0 or dt_step > 300.0:
-                dt_step = 0.0
-        else:
-            dt_step = 0.0
-
-        for i in range(4):
-            is_on = (i < len(r_str) and r_str[i] == "1")
-            step_vol = (dt_step * PUMP_FLOW_RATE_LPS) if is_on else 0.0
-            pump_volumes[i].append(round(step_vol, 3))
-
-            if is_on:
-                if i not in active_runs:
-                    active_runs[i] = {"start": dt, "last": dt}
-                else:
-                    active_runs[i]["last"] = dt
-            else:
-                if i in active_runs:
-                    run = active_runs.pop(i)
-                    dur = max(1.0, min((dt - run["start"]).total_seconds(), float(MAX_WATERING_SEC)))
-                    vol = round(dur * PUMP_FLOW_RATE_LPS, 2)
-                    pump_events.append({
-                        "timestamp": run["start"],
-                        "pump": i,
-                        "volume": vol,
-                        "duration": dur,
-                    })
-
-    for i, run in list(active_runs.items()):
-        dur = max(1.0, min((run["last"] - run["start"]).total_seconds(), float(MAX_WATERING_SEC)))
-        if dur <= 1.0 and rows:
-            dur = 10.0
-        vol = round(dur * PUMP_FLOW_RATE_LPS, 2)
-        pump_events.append({
-            "timestamp": run["start"],
-            "pump": i,
-            "volume": vol,
-            "duration": dur,
-        })
-
-    return {
-        "timestamps": timestamps,
-        "moisture": moistures,
-        "soil_temp": soil_temps,
-        "air_temp": air_temps,
-        "humidity": humidities,
-        "light": light_levels,
-        "pump_volumes": pump_volumes,
-        "pump_events": pump_events,
-    }
-
-
-class PlotWindow:
-    """Dynamic Matplotlib window displaying 60s live or historical telemetry."""
-
-    def __init__(
-        self,
-        master: tk.Tk,
-        get_telemetry_fn,
-        range_var: tk.StringVar | None = None,
-        setpoint_var: tk.DoubleVar | None = None,
-        stop_setpoint_var: tk.DoubleVar | None = None,
-        start_date_var=None,
-        end_date_var=None,
-    ) -> None:
-        self.master = master
-        self.get_telemetry = get_telemetry_fn
-        self.range_var = range_var or tk.StringVar(value="min")
-        self.setpoint_var = setpoint_var or getattr(master, "soil_water_setpoint", None)
-        self.stop_setpoint_var = stop_setpoint_var or getattr(master, "soil_water_stop_setpoint", None)
-        self.start_date_var = start_date_var  # callables returning dates for period mode
-        self.end_date_var = end_date_var
-        self.window: tk.Toplevel | None = None
-        self.canvas_widget: FigureCanvasTkAgg | None = None
-        self.ani: animation.FuncAnimation | None = None
-        self.max_ch = 4
-        self.colors = ["#1f77b4", "#2ca02c", "#ff7f0e", "#9467bd"]
-        self.xdata: list[float] = []
-        self.ydata_moist: list[list[float]] = [[] for _ in range(self.max_ch)]
-        self.ydata_soil_temp: list[float] = []
-        self.ydata_temp: list[float] = []
-        self.ydata_rh: list[float] = []
-        self.ydata_light: list[float] = []
-
-        self.fig = Figure(figsize=(15.0, 10.5), dpi=100)
-        self.lines_moist = []
-        self.line_setpoint = None
-        self.line_stop = None
-        self.line_temp = None
-        self.line_soil_temp = None
-        self.line_rh = None
-        self.line_light = None
-        self.ax_moist = None
-        self.ax_vol = None
-        self.ax_temp = None
-        self.ax_light = None
-
-        self._init_live_figure()
-        self._trace_id = self.range_var.trace_add("write", self._on_range_changed)
-        self._sp_trace_id = None
-        self._stop_sp_trace_id = None
-        if self.setpoint_var:
-            self._sp_trace_id = self.setpoint_var.trace_add("write", self._on_setpoint_changed)
-        if self.stop_setpoint_var:
-            self._stop_sp_trace_id = self.stop_setpoint_var.trace_add("write", self._on_stop_setpoint_changed)
-
-    def _on_setpoint_changed(self, *args) -> None:
-        if self.window and tk.Toplevel.winfo_exists(self.window):
-            mode = self.range_var.get().strip().lower()
-            if mode == "min":
-                try:
-                    sp = float(self.setpoint_var.get())
-                    if hasattr(self, "line_setpoint") and self.line_setpoint:
-                        self.line_setpoint.set_ydata([sp, sp])
-                    if self.canvas_widget:
-                        self.canvas_widget.draw_idle()
-                except Exception:
-                    pass
-            else:
-                self._render_current_mode()
-
-    def _on_stop_setpoint_changed(self, *args) -> None:
-        if self.window and tk.Toplevel.winfo_exists(self.window):
-            mode = self.range_var.get().strip().lower()
-            if mode == "min":
-                try:
-                    ssp = float(self.stop_setpoint_var.get())
-                    if hasattr(self, "line_stop") and self.line_stop:
-                        self.line_stop.set_ydata([ssp, ssp])
-                    if self.canvas_widget:
-                        self.canvas_widget.draw_idle()
-                except Exception:
-                    pass
-            else:
-                self._render_current_mode()
-
-    def _plot_environment(self, x, air_temp, soil_temp, rh, light, tick_size, dot_style=None):
-        """Use the same sampled-sensor styling and axes in every plot mode."""
-        self.ax_temp = self.fig.add_subplot(2, 1, 1)
-        self.ax_light = self.ax_temp.twinx()
-        artists = []
-        for axis, values, color, label in (
-            (self.ax_temp, air_temp, AIR_TEMP_COLOR, "Air temp, °C"),
-            (self.ax_temp, soil_temp, DARK_YELLOW, "Soil temp, °C"),
-            (self.ax_temp, rh, HUMIDITY_COLOR, "RH, %"),
-            (self.ax_light, light, LIGHT_COLOR, "Light, Lux"),
-        ):
-            y = [v if v is not None else np.nan for v in values]
-            (artist,) = axis.plot(x, y, color=color, label=label,
-                                  **(dot_style if dot_style is not None else SENSOR_DOTS))
-            artists.append(artist)
-        self.line_temp, self.line_soil_temp, self.line_rh, self.line_light = artists
-        self.ax_temp.set_ylim(0, 100)
-        self.ax_temp.set_ylabel("Air T/RH, °C/%", fontsize=20, fontweight="bold")
-        self.ax_temp.tick_params(axis="both", labelsize=tick_size)
-        self.ax_temp.grid(True, linestyle="--", alpha=0.6, linewidth=1.5)
-        self.ax_light.set_ylim(0, LIGHT_AXIS_MAX_LUX)
-        self.ax_light.set_ylabel("Light, Lux", fontsize=20, fontweight="bold", color=LIGHT_COLOR)
-        self.ax_light.tick_params(axis="y", labelcolor=LIGHT_COLOR, labelsize=tick_size)
-        self.ax_temp.legend(
-            legend_strokes(artists), [a.get_label() for a in artists], loc="lower right",
-            fontsize=18, ncol=2, framealpha=0.92, handlelength=2,
-        )
-
-    def _init_live_figure(self) -> None:
-        self.fig.clf()
-        self.fig.suptitle("Environmental Telemetry and Soil Moisture (Last 60 sec)", fontsize=24, fontweight="bold")
-
-        self.ax_vol = None
-        self._plot_environment([], [], [], [], [], tick_size=18)
-        self.ax_temp.set_xlim(0, 60)
-        self.ax_temp.set_xticks([0, 10, 20, 30, 40, 50, 60])
-
-        # Bottom Plot: Soil Moisture (0-100%)
-        self.ax_moist = self.fig.add_subplot(2, 1, 2, sharex=self.ax_temp)
-        self.lines_moist = []
-        for i, c in enumerate(self.colors):
-            (line,) = self.ax_moist.plot([], [], color=c, label=f"S{i+1}", **SENSOR_DOTS)
-            self.lines_moist.append(line)
-
-        sp = float(self.setpoint_var.get()) if self.setpoint_var else SOIL_WATER_SETPOINT
-        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_TARGET_PCT
-        self.line_setpoint = self.ax_moist.axhline(
-            sp, color="#e63946", linestyle="--", linewidth=2.5
-        )
-        self.line_stop = self.ax_moist.axhline(
-            ssp, color="#2ecc71", linestyle="--", linewidth=2.5
-        )
-
-        self.ax_moist.set_ylim(0, 100)
-        self.ax_moist.set_xlim(0, 60)
-        self.ax_moist.set_xticks([0, 10, 20, 30, 40, 50, 60])
-        self.ax_moist.set_xlabel("Time, sec", fontsize=20, fontweight="bold")
-        self.ax_moist.set_ylabel("Soil moisture, %", fontsize=20, fontweight="bold")
-        self.ax_moist.tick_params(axis="both", labelsize=18)
-        self.ax_moist.grid(True, linestyle="--", alpha=0.6, linewidth=1.5)
-        self.ax_moist.legend(handles=legend_strokes(self.lines_moist), loc="lower right",
-                             fontsize=18, ncol=4, framealpha=0.92, handlelength=2)
-
-        self.fig.tight_layout(rect=[0.02, 0.04, 0.98, 0.95])
-        self.fig.subplots_adjust(hspace=0.35)
-
-    def _render_historical_figure(self, mode: str) -> None:
-        self.fig.clf()
-        self.ax_temp = self.ax_light = self.ax_moist = self.ax_vol = None
-        self.line_temp = self.line_soil_temp = self.line_rh = self.line_light = None
-        self.line_setpoint = self.line_stop = None
-        self.lines_moist = []
-
-        # Custom dates apply only to period mode.
-        start_date = None
-        end_date = None
-        if mode == "period":
-            try:
-                start_date = self.start_date_var() if callable(self.start_date_var) else None
-            except Exception:
-                start_date = None
-            try:
-                end_date = self.end_date_var() if callable(self.end_date_var) else None
-            except Exception:
-                end_date = None
-
-        now = datetime.now()
-        if hasattr(self.master, "_refresh_range_summary"):
-            self.master._refresh_range_summary(now)
-        hist = read_historical_telemetry(TELEMETRY_DIR, mode, now=now,
-                                         start_date=start_date, end_date=end_date)
-        ts = hist["timestamps"]
-
-        first, last = telemetry_range_bounds(mode, now, start_date, end_date)
-        start_date, end_date = first.date(), last.date()
-        title_range = range_date_label(mode, now, start_date, end_date)
-        plot_title = f"Environmental Telemetry and Soil Moisture\n({mode.capitalize()} \u2014 {title_range})"
-
-        if not ts:
-            ax = self.fig.add_subplot(1, 1, 1)
-            ax.text(
-                0.5, 0.5,
-                f"No historical telemetry records found for range: '{mode}'.\nLogs are saved to {TELEMETRY_DIR}/",
-                ha="center", va="center", fontsize=20, color="#6c757d", fontweight="bold"
-            )
-            ax.axis("off")
-            self.fig.suptitle(plot_title, fontsize=20, fontweight="bold")
-            self.fig.tight_layout(rect=[0.02, 0.04, 0.98, 0.89])
-            return
-
-        self.fig.suptitle(plot_title, fontsize=20, fontweight="bold")
-
-        # Shrink dots as the displayed span grows, including custom periods.
-        span_days = max(1.0, (last - first).total_seconds() / 86400)
-        dot_style = {**SENSOR_DOTS, "markersize": max(0.65, 2.0 / span_days ** 0.25)}
-        self._plot_environment(
-            ts, hist["air_temp"], hist["soil_temp"], hist["humidity"],
-            hist["light"], tick_size=16, dot_style=dot_style,
-        )
-        ax_temp = self.ax_temp
-
-        # Bottom Plot: Soil Moisture (0-100%) & Secondary Water Volume Axis (mL)
-        ax_moist = self.fig.add_subplot(2, 1, 2, sharex=ax_temp)
-        ax_vol = ax_moist.twinx()
-        self.ax_moist, self.ax_vol = ax_moist, ax_vol
-        self.lines_moist = []
-
-        for i, c in enumerate(self.colors):
-            y_vals = [v if v is not None else np.nan for v in hist["moisture"][i]]
-            (line,) = ax_moist.plot(ts, y_vals, color=c, label=f"S{i+1}", **dot_style)
-            self.lines_moist.append(line)
-
-        sp = float(self.setpoint_var.get()) if self.setpoint_var else SOIL_WATER_SETPOINT
-        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_TARGET_PCT
-        self.line_setpoint = ax_moist.axhline(sp, color="#e63946", linestyle="--", linewidth=2.2)
-        self.line_stop = ax_moist.axhline(ssp, color="#2ecc71", linestyle="--", linewidth=2.2)
-
-        ax_moist.set_ylim(0, 100)
-        ax_moist.set_ylabel("Soil moisture, %", fontsize=20, fontweight="bold")
-        ax_moist.tick_params(axis="both", labelsize=16)
-        ax_moist.grid(True, linestyle="--", alpha=0.6, linewidth=1.5)
-
-        # Offset each pump's bar so simultaneous runs remain distinguishable.
-        pump_events = hist.get("pump_events", [])
-        if mode in ("day", "period"):
-            base_w = timedelta(minutes=10)
-            offsets = [timedelta(minutes=m) for m in (-15, -5, 5, 15)]
-        elif mode == "week":
-            base_w = timedelta(hours=1)
-            offsets = [timedelta(minutes=m) for m in (-90, -30, 30, 90)]
-        else:
-            base_w = timedelta(hours=4)
-            offsets = [timedelta(hours=h) for h in (-6, -2, 2, 6)]
-
-        for ev in pump_events:
-            p_idx = ev["pump"]
-            vol_l = ev["volume"]
-            vol_ml = vol_l * 1000.0
-            ev_ts = ev["timestamp"]  # pump START time (from run["start"])
-            if vol_ml > 0:
-                ax_vol.bar(
-                    ev_ts + offsets[p_idx],
-                    vol_ml,
-                    width=base_w,
-                    color=self.colors[p_idx],
-                    alpha=0.45,
-                    edgecolor=self.colors[p_idx],
-                    linewidth=1.5,
-                )
-
-        ax_vol.set_ylabel("Water volume, mL", fontsize=20, fontweight="bold", color="#0288d1")
-        ax_vol.tick_params(axis="y", labelcolor="#0288d1", labelsize=16)
-        ax_vol.grid(False)
-        ax_vol.set_ylim(0, 1000)
-
-        # X-axis range and formatter
-        ax_moist.set_xlim(first, last)
-        if mode == "day" or (mode == "period" and start_date == end_date):
-            ax_moist.xaxis.set_major_locator(mdates.HourLocator(byhour=range(0, 24, 4)))
-            ax_moist.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
-            xlabel = "Time"
-        else:
-            span_days = (end_date - start_date).days + 1 if mode == "period" else (7 if mode == "week" else 30)
-            tick_interval = max(1, (span_days + 6) // 7)
-            # Date labels always mark midnight, including rolling ranges.
-            # Start at the first midnight inside the range to preserve its limits.
-            first_tick = datetime.combine(first.date(), datetime.min.time())
-            if first_tick < first:
-                first_tick += timedelta(days=1)
-            ax_moist.set_xticks([
-                first_tick + timedelta(days=offset)
-                for offset in range(0, (last - first_tick).days + 1, tick_interval)
-            ])
-            ax_moist.xaxis.set_major_formatter(mdates.DateFormatter(VISIBLE_DATE_FORMAT))
-            xlabel = "Date"
-        ax_moist.set_xlabel(xlabel, fontsize=18, fontweight="bold")
-
-        ax_moist.legend(
-            handles=legend_strokes(self.lines_moist), handlelength=2,
-            loc="lower right",
-            fontsize=18,
-            ncol=4,
-            framealpha=0.92,
-        )
-
-        self.fig.tight_layout(rect=[0.02, 0.04, 0.98, 0.89])
-        self.fig.subplots_adjust(hspace=0.35)
-
-    def _render_current_mode(self) -> None:
-        mode = self.range_var.get().strip().lower()
-        if mode == "min":
-            self.xdata.clear()
-            for y_m in self.ydata_moist:
-                y_m.clear()
-            self.ydata_soil_temp.clear()
-            self.ydata_temp.clear()
-            self.ydata_rh.clear()
-            self.ydata_light.clear()
-
-            self._init_live_figure()
-            if self.ani and self.ani.event_source:
-                self.ani.event_source.stop()
-            self.ani = animation.FuncAnimation(
-                self.fig, self._update, self._gen, interval=500, cache_frame_data=False
-            )
-            if self.canvas_widget:
-                # Start the animation before a close or range change can discard it.
-                self.canvas_widget.draw()
-            if self.window:
-                self.window.title("Environmental Telemetry & Soil Moisture (Last 60s)")
-        else:
-            if self.ani and self.ani.event_source:
-                self.ani.event_source.stop()
-            self.ani = None
-
-            self._render_historical_figure(mode)
-            if self.canvas_widget:
-                self.canvas_widget.draw_idle()
-            if self.window:
-                self.window.title(f"Historical Telemetry ({mode.capitalize()})")
-
-    def _on_range_changed(self, *args) -> None:
-        if self.window and tk.Toplevel.winfo_exists(self.window):
-            self._render_current_mode()
-
-    def _update(self, data: tuple):
-        light = data[5] if len(data) >= 6 else None
-        if len(data) >= 5:
-            x, moistures, soil_temp, temp, rh = data[:5]
-        elif len(data) == 4:
-            x, moistures, temp, rh = data
-            soil_temp = None
-        else:
-            x, moistures = data[0], data[1]
-            soil_temp, temp, rh = None, None, None
-        if not self.xdata or x < self.xdata[-1] or x == 0:
-            self.xdata = [x]
-            self.ydata_moist = [
-                [m if m is not None else np.nan]
-                for m in (moistures[:self.max_ch] + [None] * max(0, self.max_ch - len(moistures)))
-            ]
-            self.ydata_soil_temp = [soil_temp if soil_temp is not None else np.nan]
-            self.ydata_temp = [temp if temp is not None else np.nan]
-            self.ydata_rh = [rh if rh is not None else np.nan]
-            self.ydata_light = [light if light is not None else np.nan]
-        else:
-            self.xdata.append(x)
-            for i in range(self.max_ch):
-                m = moistures[i] if i < len(moistures) else None
-                self.ydata_moist[i].append(m if m is not None else np.nan)
-            self.ydata_soil_temp.append(soil_temp if soil_temp is not None else np.nan)
-            self.ydata_temp.append(temp if temp is not None else np.nan)
-            self.ydata_rh.append(rh if rh is not None else np.nan)
-            self.ydata_light.append(light if light is not None else np.nan)
-
-        for i in range(self.max_ch):
-            if i < len(self.lines_moist):
-                self.lines_moist[i].set_data(self.xdata, self.ydata_moist[i])
-
-        if self.line_temp:
-            self.line_temp.set_data(self.xdata, self.ydata_temp)
-        if self.line_soil_temp:
-            self.line_soil_temp.set_data(self.xdata, self.ydata_soil_temp)
-        if self.line_rh:
-            self.line_rh.set_data(self.xdata, self.ydata_rh)
-        if self.line_light:
-            self.line_light.set_data(self.xdata, self.ydata_light)
-
-        return tuple(self.lines_moist) + (self.line_temp, self.line_soil_temp, self.line_rh, self.line_light)
-
-    def _gen(self):
-        t0 = time.time()
-        while True:
-            elapsed = time.time() - t0
-            if elapsed >= 60.0:
-                t0, elapsed = time.time(), 0.0
-
-            raw_data = self.get_telemetry()
-            if isinstance(raw_data, dict):
-                moistures = raw_data.get("moisture_pct", [])
-                soil_temp = raw_data.get("soil_temp")
-                temp = raw_data.get("temp")
-                rh = raw_data.get("humidity")
-                light = raw_data.get("light")
-            elif isinstance(raw_data, (list, tuple)):
-                moistures = list(raw_data)
-                soil_temp, temp, rh = None, None, None
-                light = None
-            else:
-                moistures, soil_temp, temp, rh = [], None, None, None
-                light = None
-
-            yield round(elapsed, 1), moistures, soil_temp, temp, rh, light
-            time.sleep(0.5)
-
-    def toggle(self, show: bool, on_close=None) -> None:
-        if show:
-            if self.window is None or not tk.Toplevel.winfo_exists(self.window):
-                self.window = tk.Toplevel(self.master)
-                scr_w = self.master.winfo_screenwidth()
-                scr_h = getattr(self.master, "scr_h", self.master.winfo_screenheight() - 75)
-                margin_w = getattr(self.master, "margin_w", max(380, int(scr_w / 4.0)))
-
-                # Expose right control panel (width margin_w) and keep plot window docked to the left
-                win_w = max(600, scr_w - margin_w - 6)
-                win_h = max(600, scr_h)
-                pos_x = 0
-                pos_y = 0
-
-                self.window.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
-                if self.master.winfo_viewable():
-                    # A transient stays above its parent while the control panel
-                    # can still show its menus and calendar popups.
-                    self.window.transient(self.master)
-                self.window.protocol("WM_DELETE_WINDOW", lambda: (self.toggle(False), on_close and on_close()))
-                self.fig.set_size_inches(win_w / self.fig.dpi, win_h / self.fig.dpi)
-                self.canvas_widget = FigureCanvasTkAgg(self.fig, master=self.window)
-                self.canvas_widget.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-                self._render_current_mode()
-            else:
-                self.window.deiconify()
-                if self.master.winfo_viewable():
-                    self.window.transient(self.master)
-                self.window.lift()
-        elif self.window and tk.Toplevel.winfo_exists(self.window):
-            if self.ani and self.ani.event_source:
-                self.ani.event_source.stop()
-            self.window.destroy()
-            self.window, self.ani, self.canvas_widget = None, None, None
 
 
 class MainWindow(tk.Tk):
@@ -1023,7 +111,7 @@ class MainWindow(tk.Tk):
         self._auto_time_job: str | None = None
 
         self.camera = Camera(width=self.scr_w - margin_w, height=self.scr_h - int(self.scr_h / 5))
-        self.plant_ai = PlantAIDetector()
+        self.plant_ai = PlantDetector()
         self.flag_capture = False
         self.photo_ref: ImageTk.PhotoImage | None = None
 
@@ -1112,7 +200,7 @@ class MainWindow(tk.Tk):
         self._build_sidebar_cards()
         self._build_safety_warning()
 
-        self.plotter = PlotWindow(
+        self.plotter = TelemetryPlotWindow(
             self,
             lambda: self.telemetry,
             range_var=self.plot_range_var,
@@ -1646,7 +734,7 @@ class MainWindow(tk.Tk):
             self._period_picker.lift()
             self._period_picker.focus_set()
             return
-        self._period_picker = PeriodRangePicker(
+        self._period_picker = DateRangePicker(
             self, self.period_start, self.period_end, self._apply_period, self.range_summary_button,
         )
 
@@ -1723,7 +811,7 @@ class MainWindow(tk.Tk):
         try:
             if not self._auto_watering_active:
                 moist = self.telemetry.get("moisture_pct", [])
-                self._log_telemetry_csv(self.telemetry, moist)
+                write_telemetry_csv(TELEMETRY_DIR, self.telemetry, moist)
         except Exception:
             logger.exception("Periodic telemetry recording failed", extra={"event": "telemetry.periodic_write_failed", "rate_limit": True})
         finally:
@@ -1930,7 +1018,7 @@ class MainWindow(tk.Tk):
 
     def _log_watering_telemetry(self) -> None:
         data = {**self.telemetry, "relays": "".join(str(var.get()) for var in self.water_vars)}
-        self._log_telemetry_csv(data, data.get("moisture_pct", []))
+        write_telemetry_csv(TELEMETRY_DIR, data, data.get("moisture_pct", []))
 
     def _record_watering_image(self, run_dir: Path) -> None:
         if self.camera and self.camera.is_available:
@@ -2234,31 +1322,6 @@ class MainWindow(tk.Tk):
                 if not self.auto_var.get() or ch >= len(moist) or moist[ch] is None or moist[ch] >= setpoint:
                     self._below_threshold_counts[ch] = 0
 
-    def _log_telemetry_csv(self, data: dict, moist: list[float | None]) -> None:
-        """Append a telemetry record to daily CSV file in TELEMETRY_DIR with a single header row."""
-        try:
-            csv_path = TELEMETRY_DIR / f"telemetry_{datetime.now().strftime('%Y%m%d')}.csv"
-            write_header = not csv_path.exists() or csv_path.stat().st_size == 0
-            with csv_path.open("a", encoding="utf-8") as f:
-                if write_header:
-                    f.write(
-                        "timestamp,soil1_raw,soil2_raw,soil3_raw,soil4_raw,"
-                        "soil1_pct,soil2_pct,soil3_pct,soil4_pct,"
-                        "soil_temp_c,air_temp_c,humidity_pct,light,relays,pan_deg,tilt_deg\n"
-                    )
-                s_raw = [(str(v) if v is not None else "null") for v in (data.get("soil", []) + [None] * 4)[:4]]
-                s_pct = [(f"{m:.1f}" if m is not None else "null") for m in (moist + [None] * 4)[:4]]
-                st = f"{data['soil_temp']:.1f}" if data.get("soil_temp") is not None else "null"
-                at = f"{data['temp']:.1f}" if data.get("temp") is not None else "null"
-                ah = f"{data['humidity']:.1f}" if data.get("humidity") is not None else "null"
-                lv = str(data["light"]) if data.get("light") is not None else "null"
-                row = [datetime.now().strftime("%Y-%m-%d %H:%M:%S")] + s_raw + s_pct + [
-                    st, at, ah, lv, data.get("relays", "0000"), str(data.get("pan", PAN_HOME)), str(data.get("tilt", TILT_HOME))
-                ]
-                f.write(",".join(row) + "\n")
-        except Exception:
-            logger.exception("Cannot write telemetry CSV", extra={"event": "telemetry.write_failed", "context": {"directory": TELEMETRY_DIR}, "rate_limit": True})
-
     def _serial_reader(self) -> None:
         rx_buf = ""
         failed = False
@@ -2305,16 +1368,16 @@ class MainWindow(tk.Tk):
         if pai and not hmap:
             # AI only: run TPU inference, draw bbox + health labels
             results, latency = self.plant_ai.detect_and_analyze(frame)
-            out = self.plant_ai.draw_overlay(frame, results, latency, show_bbox=True)
+            out = overlays.draw_overlay(frame, results, latency, show_bbox=True, tpu_available=self.plant_ai.is_available)
         elif not pai and hmap:
             # Heatmap only: full-frame HSV colormap, no TPU needed
-            out = self.plant_ai.draw_full_frame_heatmap(frame)
+            out = overlays.draw_full_frame_heatmap(frame, tpu_available=self.plant_ai.is_available)
             latency = 0.0
         else:
             # Both ON: no interaction. AI shows bboxes, heatmap overlays entire frame with dimmed background
             results, latency = self.plant_ai.detect_and_analyze(frame)
-            hmap_frame = self.plant_ai.draw_full_frame_heatmap(frame, latency_ms=latency, show_hud=False)
-            out = self.plant_ai.draw_overlay(hmap_frame, results, latency, show_bbox=True)
+            hmap_frame = overlays.draw_full_frame_heatmap(frame, latency_ms=latency, show_hud=False, tpu_available=self.plant_ai.is_available)
+            out = overlays.draw_overlay(hmap_frame, results, latency, show_bbox=True, tpu_available=self.plant_ai.is_available)
 
         return out, latency
 
@@ -2462,17 +1525,5 @@ class MainWindow(tk.Tk):
 
 
 if __name__ == "__main__":
-    log_path = configure_logging("gui")
-    install_exception_hooks()
-    app = MainWindow()
-    watchdog_dir = log_path.parent if log_path else Path(os.environ.get("CEA_LOG_DIR", DEFAULT_LOG_DIR)).expanduser()
-    watchdog = GuiWatchdog(app, watchdog_dir)
-    watchdog.start()
-    signal.signal(signal.SIGINT, lambda sig, frame: app.on_closing())
-    signal.signal(signal.SIGTERM, lambda sig, frame: app.on_closing())
-    try:
-        app.mainloop()
-    except KeyboardInterrupt:
-        app.on_closing()
-    finally:
-        watchdog.stop()
+    from cea_irrigation.app import main
+    main()

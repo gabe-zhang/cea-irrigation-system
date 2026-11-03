@@ -1,0 +1,65 @@
+"""Operating defaults, calibration, and runtime paths; no resources on import."""
+
+import os
+from pathlib import Path
+
+# Constants & Soil Calibration
+BAUDRATE = 9600
+SOIL_WATER_SETPOINT = 40.0  # Auto irrigation starts below this moisture %
+AUTO_TARGET_PCT = 80.0  # Auto irrigation stops at this moisture %
+MAX_WATERING_SEC = 60  # hard safety timeout
+AUTO_CHECK_INTERVAL_MS = 2000
+AUTO_START_READINGS = 3
+WATERING_RECORD_EVERY = 2  # Save every second fresh telemetry update during watering.
+PUMP_FLOW_RATE_LPH = 500.0  # Pump flow rate: 500 L/Hour
+PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_LPH / 3600.0  # ~0.13889 Liters/Second
+DRY_BASELINES = [432.0, 408.0, 427.0, 424.0]
+WET_BASELINES = [136.0, 92.0, 159.0, 160.0]
+
+# Hardware Safety Bounds and Home
+PAN_MIN, PAN_MAX = 0, 130
+TILT_MIN, TILT_MAX = 0, 60
+PAN_HOME, TILT_HOME = 55, 30
+GIMBAL_STEP = 5  # degrees per nudge click
+
+# Runtime paths are resolved here; directories are created only during startup.
+DATA_DIR = Path(os.environ.get("CEA_DATA_DIR", Path.home() / "Desktop" / "Data")).expanduser().resolve()
+TELEMETRY_DIR = DATA_DIR / "telemetry"
+IMAGES_DIR = DATA_DIR / "images"
+AUTO_WATERING_DIR = IMAGES_DIR / "auto_watering"
+DEFAULT_LOG_DIR = DATA_DIR / "logs"
+DEFAULT_STATE_PATH = DATA_DIR / "safety_state.json"
+MODEL_DIR = Path(__file__).resolve().parent / "models"
+PLANT_MODEL_PATH = MODEL_DIR / "yolo26n_exp2.tflite"
+
+
+def parse_interval_to_ms(val: str, default_ms: int = 10_000) -> int:
+    """Parse interval string into milliseconds.
+    
+    Supports '10s', '1min', '1hr', 'sec', 'min', 'hr', 'day', etc.
+    """
+    if not val:
+        return default_ms
+    s = str(val).strip().lower()
+    mapping = {
+        "1sec": 1_000,
+        "sec": 1_000,
+        "1s": 1_000,
+        "10s": 10_000,
+        "1min": 60_000,
+        "min": 60_000,
+        "1m": 60_000,
+        "1hr": 3_600_000,
+        "hr": 3_600_000,
+        "1h": 3_600_000,
+        "1day": 86_400_000,
+        "day": 86_400_000,
+        "24hr": 86_400_000,
+    }
+    return mapping.get(s, default_ms)
+
+
+def create_runtime_directories() -> None:
+    """Create recording directories only when the application starts."""
+    for directory in (DATA_DIR, TELEMETRY_DIR, IMAGES_DIR, AUTO_WATERING_DIR):
+        directory.mkdir(parents=True, exist_ok=True)

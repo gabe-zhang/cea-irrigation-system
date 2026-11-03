@@ -124,6 +124,6 @@ echo -e "${BLU}║  Next steps:                                                 
 echo -e "${BLU}║    1. Plug in Arduino via USB (check /dev/ttyACM0)           ║${NC}"
 echo -e "${BLU}║    2. Flash firmware: firmware/controller/                   ║${NC}"
 echo -e "${BLU}║    3. Run the GUI:                                            ║${NC}"
-echo -e "${BLU}║       uv run --extra gui python -m gui.psc_irr_gui           ║${NC}"
+echo -e "${BLU}║       uv run --extra gui python -m cea_irrigation           ║${NC}"
 echo -e "${GRN}╚══════════════════════════════════════════════════════════════╝${NC}"
 echo ""

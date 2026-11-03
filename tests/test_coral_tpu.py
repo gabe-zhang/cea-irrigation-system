@@ -13,7 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-MODEL_PATH = Path(__file__).resolve().parent.parent / "gui" / "models" / "yolo26n_exp2.tflite"
+MODEL_PATH = Path(__file__).resolve().parent.parent / "cea_irrigation" / "models" / "yolo26n_exp2.tflite"
 
 def test_edgetpu_delegate_load(coral_delegate):
     """Test that LiteRT can locate and load the libedgetpu C delegate library."""

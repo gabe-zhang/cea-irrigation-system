@@ -1,12 +1,15 @@
-"""Headless integration tests for MainWindow and PlotWindow UI logic."""
+"""Headless integration tests for MainWindow and TelemetryPlotWindow UI logic."""
 
 import time
 import tkinter as tk
 from unittest.mock import MagicMock, patch
 import pytest
 
-import gui.psc_irr_gui as psc_mod
-from gui.psc_irr_gui import MainWindow, PlotWindow, SOIL_WATER_SETPOINT
+import cea_irrigation.ui.main_window as psc_mod
+from cea_irrigation.ui import plots
+from cea_irrigation.telemetry import read_historical_telemetry
+from cea_irrigation.ui.plots import TelemetryPlotWindow
+from cea_irrigation.ui.main_window import MainWindow, SOIL_WATER_SETPOINT
 
 
 def test_mainwindow_initial_state(headless_app):
@@ -107,7 +110,7 @@ def test_mainwindow_repeat_mechanism(headless_app):
 def test_plot_window_lifecycle(headless_app):
     app = headless_app
     moistures = [35.0, 45.0, None, 60.0]
-    plotter = PlotWindow(app, lambda: moistures)
+    plotter = TelemetryPlotWindow(app, lambda: moistures)
 
     # Show window
     plotter.toggle(True)
@@ -124,7 +127,7 @@ def test_plot_window_lifecycle(headless_app):
 
 def test_plot_window_layout_order_and_legend(headless_app):
     app = headless_app
-    plotter = PlotWindow(app, lambda: [10.0, 20.0, 30.0, 40.0])
+    plotter = TelemetryPlotWindow(app, lambda: [10.0, 20.0, 30.0, 40.0])
     topmost_requests = []
     original_attributes = tk.Toplevel.attributes
 
@@ -347,6 +350,7 @@ def test_plot_mode_labels_and_window_manager_close(headless_app, tmp_path, monke
 
     app = headless_app
     monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path)
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", tmp_path)
     generate_mock_data(date.today(), tmp_path)
     app.plot_var.set(1)
     app.plotter.toggle(True, lambda: app.plot_var.set(0))
@@ -442,8 +446,8 @@ def test_mainwindow_both_plant_ai_and_heatmap_overlays(headless_app):
     dummy_frame[30:70, 30:70] = (30, 200, 40)
 
     with patch.object(app.plant_ai, "detect_and_analyze", return_value=([], 12.5)) as mock_detect:
-        with patch.object(app.plant_ai, "draw_full_frame_heatmap", wraps=app.plant_ai.draw_full_frame_heatmap) as mock_hmap:
-            with patch.object(app.plant_ai, "draw_overlay", wraps=app.plant_ai.draw_overlay) as mock_draw:
+        with patch.object(psc_mod.overlays, "draw_full_frame_heatmap", wraps=psc_mod.overlays.draw_full_frame_heatmap) as mock_hmap:
+            with patch.object(psc_mod.overlays, "draw_overlay", wraps=psc_mod.overlays.draw_overlay) as mock_draw:
                 out, lat = app._apply_plant_ai_overlays(dummy_frame)
                 mock_detect.assert_called_once_with(dummy_frame)
                 mock_hmap.assert_called_once()
@@ -463,7 +467,7 @@ def test_read_historical_telemetry_flow_rate_and_events(tmp_path):
     csv_file = generate_mock_data(today, tmp_path)
     assert csv_file.exists()
 
-    hist = psc_mod.read_historical_telemetry(tmp_path, "day", now=datetime(2026, 9, 11, 23, 59, 59))
+    hist = read_historical_telemetry(tmp_path, "day", now=datetime(2026, 9, 11, 23, 59, 59))
     assert len(hist["timestamps"]) > 0
     assert len(hist["pump_events"]) == 2
 
@@ -481,7 +485,7 @@ def test_read_historical_telemetry_flow_rate_and_events(tmp_path):
 
 def test_plot_window_threshold_lines_and_dynamic_setpoint(headless_app):
     app = headless_app
-    plotter = PlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
+    plotter = TelemetryPlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
     plotter.toggle(True)
     plotter.window.update()
 
@@ -508,10 +512,11 @@ def test_plot_window_historical_water_volume_axis_and_bars(headless_app, tmp_pat
     from datetime import date, datetime
 
     monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path)
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", tmp_path)
     generate_mock_data(datetime.now().date(), tmp_path)
 
     app = headless_app
-    plotter = PlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
+    plotter = TelemetryPlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
     plotter.toggle(True)
     plotter.window.update()
 

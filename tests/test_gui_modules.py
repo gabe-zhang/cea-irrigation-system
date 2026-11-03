@@ -3,13 +3,13 @@
 from unittest.mock import MagicMock, patch
 import numpy as np
 
-from gui.modules.arducam import Camera
+from cea_irrigation.camera import Camera
 
 
 # --- Arducam Camera Wrapper Tests ---
 
 def test_camera_picamera2_missing():
-    with patch("gui.modules.arducam.Picamera2", None):
+    with patch("cea_irrigation.camera.Picamera2", None):
         cam = Camera(width=640, height=480)
         assert not cam.is_available
         assert cam.capture_array() is None
@@ -22,7 +22,7 @@ def test_camera_lifecycle_mocked():
     mock_frame = np.zeros((480, 640, 3), dtype=np.uint8)
     mock_picam.capture_array.return_value = mock_frame
 
-    with patch("gui.modules.arducam.Picamera2", mock_picam_cls):
+    with patch("cea_irrigation.camera.Picamera2", mock_picam_cls):
         with Camera(width=640, height=480) as cam:
             assert cam.is_available
             frame = cam.capture_array()
@@ -39,7 +39,7 @@ def test_camera_capture_error():
     mock_picam_cls = MagicMock(return_value=mock_picam)
     mock_picam.capture_array.side_effect = RuntimeError("Hardware failure")
 
-    with patch("gui.modules.arducam.Picamera2", mock_picam_cls):
+    with patch("cea_irrigation.camera.Picamera2", mock_picam_cls):
         cam = Camera(width=640, height=480)
         assert cam.is_available
         frame = cam.capture_array()

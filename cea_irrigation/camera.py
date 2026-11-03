@@ -63,32 +63,3 @@ class Camera:
         self.stop()
 
 
-if __name__ == "__main__":
-    import signal
-    import sys
-    from PyQt5.QtCore import QTimer
-    from PyQt5.QtGui import QImage, QPixmap
-    from PyQt5.QtWidgets import QApplication, QLabel
-
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
-    w, h = 1536, 864
-    app = QApplication(sys.argv)
-    label = QLabel()
-    label.setWindowTitle("Camera Live Stream")
-    label.resize(w, h)
-    label.setScaledContents(True)
-
-    with Camera(width=w, height=h) as camera:
-        if not camera.is_available:
-            print("[Camera] Offline or not detected.")
-            sys.exit(1)
-
-        def update() -> None:
-            frame = camera.capture_array()
-            if frame is not None:
-                label.setPixmap(QPixmap.fromImage(QImage(frame.data, w, h, w * 3, QImage.Format_RGB888)))
-
-        timer = QTimer(timeout=update)
-        timer.start(30)
-        label.show()
-        sys.exit(app.exec_())

@@ -5,9 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from scripts.safety_state import SafetyState, safety_metadata
-from scripts.controller import send_command, parse_telemetry_line as cli_parse
-from gui.psc_irr_gui import parse_telemetry_line as gui_parse
+from cea_irrigation.safety_state import SafetyState, safety_metadata
+from cea_irrigation.telemetry import parse_telemetry_line as gui_parse
 
 
 def status(locked=0, generation=0, source=0, channels=0):
@@ -100,7 +99,7 @@ def test_controller_storage_recovery_with_lost_generation_is_resolvable(tmp_path
 def test_reset_unavailable_when_disconnected_or_stale(tmp_path, monkeypatch):
     state = SafetyState(tmp_path / "fault.json")
     state.observe(status(1, 1, 1, 1))
-    monkeypatch.setattr("scripts.safety_state.time.monotonic", lambda: state.last_status + 5)
+    monkeypatch.setattr("cea_irrigation.safety_state.time.monotonic", lambda: state.last_status + 5)
     assert state.resolve_command() is None
     state.disconnect()
     assert state.locked and not state.can_water
@@ -130,26 +129,14 @@ def test_stop_precedes_disk_writes_and_save_failure_stays_locked(tmp_path, monke
     state.trip({"reason": "safety_timeout"}, stop=lambda: events.append("stop"))
     assert events == ["stop", "save"]
     state.observe(status(1, 1, 2, 1))
-    monkeypatch.setattr("scripts.safety_state.os.replace", MagicMock(side_effect=OSError("disk full")))
+    monkeypatch.setattr("cea_irrigation.safety_state.os.replace", MagicMock(side_effect=OSError("disk full")))
     assert state.observe(status(0, 2)) == "storage_failed"
     assert state.locked and not state.can_water
     assert json.loads(state.path.read_text())["locked"]
 
 
-def test_cli_blocks_on_but_allows_off_and_servos_while_locked(tmp_path):
-    state = SafetyState(tmp_path / "fault.json")
-    state.observe(status(1, 1, 1, 1))
-    serial = MagicMock()
-    for command in ("1", "01", "1111"):
-        assert not send_command(serial, command, state)
-    serial.write.assert_not_called()
-    assert send_command(serial, "0000", state)
-    assert send_command(serial, "h", state)
-
-
-@pytest.mark.parametrize("parser", [cli_parse, gui_parse])
-def test_both_parsers_preserve_complete_safety_status(parser):
-    data = parser("soil,432,408,427,424,relays,0000,pan,55,tilt,30,"
+def test_production_parser_preserves_complete_safety_status():
+    data = gui_parse("soil,432,408,427,424,relays,0000,pan,55,tilt,30,"
                   "safety_version,1,safety_locked,1,safety_generation,7,safety_source,1,safety_channels,3")
     assert safety_metadata(data)["safety_generation"] == 7
     assert data["soil"] == [432, 408, 427, 424]

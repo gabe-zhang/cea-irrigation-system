@@ -8,7 +8,7 @@ from pathlib import Path
 import signal
 import time
 
-from scripts.logging_config import LOG_TIMEZONE
+from cea_irrigation.logging_config import LOG_TIMEZONE
 
 logger = logging.getLogger("cea_irrigation.gui")
 

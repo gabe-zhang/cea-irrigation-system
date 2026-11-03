@@ -5,27 +5,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
-from gui.psc_irr_gui import (
-    BAUDRATE,
-    DATA_DIR,
-    DRY_BASELINES,
-    GIMBAL_STEP,
-    PAN_HOME,
-    PAN_MAX,
-    PAN_MIN,
-    SOIL_WATER_SETPOINT,
-    TILT_HOME,
-    TILT_MAX,
-    TILT_MIN,
-    WET_BASELINES,
-    _safe_float,
-    _safe_int,
-    find_arduino_port,
-    parse_telemetry_line,
-    raw_to_moisture,
+from cea_irrigation.settings import (
+    BAUDRATE, DRY_BASELINES, WET_BASELINES, GIMBAL_STEP, PAN_HOME, PAN_MAX,
+    PAN_MIN, SOIL_WATER_SETPOINT, TILT_HOME, TILT_MAX, TILT_MIN,
 )
-from scripts.controller import format_telemetry_compact
-
+from cea_irrigation.telemetry import _safe_float, _safe_int, parse_telemetry_line, raw_to_moisture, write_telemetry_csv, read_historical_telemetry
+from cea_irrigation.ui.main_window import find_arduino_port
 
 
 # --- Helper Conversion Tests ---
@@ -143,46 +128,6 @@ def test_raw_to_moisture_channels():
     assert pytest.approx(raw_to_moisture(avg_wet, 5), 0.1) == 100.0
 
 
-# --- Telemetry Format Tests ---
-
-def test_format_telemetry_compact():
-    data = {
-        "soil": [450, 430, 460, 440],
-        "soil_temp": 21.5,
-        "temp": 24.2,
-        "humidity": 55.0,
-        "light": 350,
-        "relays": "0000",
-        "pan": 65,
-        "tilt": 60,
-    }
-    summary = format_telemetry_compact(data)
-    assert "450" in summary
-    assert "21.5°C" in summary
-    assert "24.2°C" in summary
-    assert "55.0%" in summary
-    assert "350" in summary
-    assert "0000" in summary
-    assert "65°" in summary
-    assert "60°" in summary
-
-    # Null / Missing values
-    partial_data = {
-        "soil": [380, None, None, None],
-        "soil_temp": None,
-        "temp": None,
-        "humidity": None,
-        "light": None,
-        "relays": "1000",
-        "pan": None,
-        "tilt": None,
-    }
-    partial_summary = format_telemetry_compact(partial_data)
-    assert "380" in partial_summary
-    assert "---" in partial_summary
-    assert "N/A" in partial_summary
-
-
 # --- Serial Port Detection Tests ---
 
 def test_find_arduino_port_vid():
@@ -212,11 +157,8 @@ def test_find_arduino_port_none():
 
 # --- CSV Logging Tests ---
 
-def test_log_telemetry_csv(tmp_path, monkeypatch, gui_app_factory):
-    import gui.psc_irr_gui as psc_mod
-    monkeypatch.setattr(psc_mod, "TELEMETRY_DIR", tmp_path / "telemetry")
+def test_log_telemetry_csv(tmp_path):
     (tmp_path / "telemetry").mkdir(parents=True, exist_ok=True)
-    app = gui_app_factory()
 
     data = {
         "soil": [450, 430, None, None],
@@ -231,7 +173,7 @@ def test_log_telemetry_csv(tmp_path, monkeypatch, gui_app_factory):
     moist = [15.2, 22.4, None, None]
 
     # First log creates file and header
-    app._log_telemetry_csv(data, moist)
+    write_telemetry_csv(tmp_path / "telemetry", data, moist)
 
     today_str = datetime.now().strftime("%Y%m%d")
     csv_file = tmp_path / "telemetry" / f"telemetry_{today_str}.csv"
@@ -243,9 +185,45 @@ def test_log_telemetry_csv(tmp_path, monkeypatch, gui_app_factory):
     assert "450,430,null,null,15.2,22.4,null,null,21.5,24.2,55.0,100,1000,65,60" in lines[1]
 
     # Second log appends row without re-writing header
-    app._log_telemetry_csv(data, moist)
+    write_telemetry_csv(tmp_path / "telemetry", data, moist)
     lines_after = csv_file.read_text(encoding="utf-8").strip().split("\n")
     assert len(lines_after) == 3
+
+
+def test_csv_write_failure_is_logged_without_raising(tmp_path, caplog):
+    missing_directory = tmp_path / "missing"
+    assert write_telemetry_csv(missing_directory, {}, []) is None
+    event = next(record for record in caplog.records if getattr(record, "event", None) == "telemetry.write_failed")
+    assert event.context == {"directory": missing_directory}
+    assert event.exc_info is not None
+
+
+@pytest.mark.parametrize("data,moist,expected", [
+    ({}, [], [None, None, None, None]),
+    ({"soil": [450, 430], "soil_temp": 21.57, "temp": 24.14, "humidity": 55.66,
+      "light": 123}, [14.26, None], [14.3, None, None, None]),
+])
+def test_recorded_csv_can_be_read_as_history(tmp_path, monkeypatch, data, moist, expected):
+    from cea_irrigation import telemetry
+
+    now = datetime(2026, 11, 3, 12, 30)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls):
+            return now
+
+    monkeypatch.setattr(telemetry, "datetime", FrozenDatetime)
+    write_telemetry_csv(tmp_path, data, moist)
+    history = read_historical_telemetry(tmp_path, "day", now=now)
+    assert history["timestamps"] == [now]
+    assert history["moisture"] == [[value] for value in expected]
+    assert history["soil_temp"] == ([21.6] if data else [None])
+    assert history["air_temp"] == ([24.1] if data else [None])
+    assert history["humidity"] == ([55.7] if data else [None])
+    assert history["light"] == ([123] if data else [None])
+    assert history["pump_events"] == []
+    assert history["pump_volumes"] == [[0.0], [0.0], [0.0], [0.0]]
 
 
 # --- Gimbal and Safety Bounds Tests ---

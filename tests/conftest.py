@@ -94,8 +94,9 @@ def coral_delegate():
 @pytest.fixture(autouse=True)
 def isolated_gui_environment(tmp_path, monkeypatch, request, serial_device):
     """Keep ordinary tests away from operator recordings and native hardware."""
-    import gui.psc_irr_gui as gui
-    from gui.modules import arducam, plant_ai
+    import cea_irrigation.ui.main_window as gui
+    from cea_irrigation import camera as arducam
+    from cea_irrigation.vision import detector as plant_ai
 
     directories = {
         "DATA_DIR": tmp_path / "Data",
@@ -112,13 +113,15 @@ def isolated_gui_environment(tmp_path, monkeypatch, request, serial_device):
         monkeypatch.setattr(plant_ai, "tflite", None)
         monkeypatch.setattr(gui.serial, "Serial", MagicMock(return_value=serial_device))
         monkeypatch.setattr(gui.serial.tools.list_ports, "comports", lambda: [])
+    from cea_irrigation.ui import plots
+    monkeypatch.setattr(plots, "TELEMETRY_DIR", directories["TELEMETRY_DIR"])
     return directories
 
 
 @pytest.fixture(autouse=True)
 def isolated_safety_storage(tmp_path, monkeypatch):
     """Never read or reset the operator's persistent safety fault in tests."""
-    from scripts import safety_state
+    from cea_irrigation import safety_state
     monkeypatch.setattr(safety_state, "DEFAULT_STATE_PATH", tmp_path / "safety_state.json")
 
 
@@ -138,8 +141,8 @@ def controller_ready():
 @pytest.fixture
 def gui_app_factory(controller_ready, isolated_gui_environment):
     """Build real Tk controls; opt in to ready status and real AI rendering."""
-    import gui.psc_irr_gui as gui
-    from gui.modules.plant_ai import PlantAIDetector
+    import cea_irrigation.ui.main_window as gui
+    from cea_irrigation.vision.detector import PlantDetector
 
     apps = []
 
@@ -148,17 +151,15 @@ def gui_app_factory(controller_ready, isolated_gui_environment):
         camera.is_available = False
         camera.capture_array.return_value = None
         if real_detector:
-            detector = PlantAIDetector()
+            detector = PlantDetector()
         else:
             detector = MagicMock(name="plant_ai")
             detector.is_available = False
             detector.last_latency_ms = 0.0
             detector.detect_and_analyze.return_value = ([], 0.0)
-            detector.draw_overlay.side_effect = lambda frame, *_args, **_kwargs: frame
-            detector.draw_full_frame_heatmap.side_effect = lambda frame, *_args, **_kwargs: frame
         with ExitStack() as stack:
             stack.enter_context(patch.object(gui, "Camera", return_value=camera))
-            stack.enter_context(patch.object(gui, "PlantAIDetector", return_value=detector))
+            stack.enter_context(patch.object(gui, "PlantDetector", return_value=detector))
             for name in ("_init_serial", "_camera_loop", "_start_periodic_loggers", "_start_auto_ticker"):
                 stack.enter_context(patch.object(gui.MainWindow, name))
             app = gui.MainWindow()
@@ -220,7 +221,7 @@ def simulated_controller():
 
 @pytest.fixture
 def watering(gui_app_factory, clock, serial_device, simulated_controller, monkeypatch):
-    import gui.psc_irr_gui as gui
+    import cea_irrigation.ui.main_window as gui
 
     app = gui_app_factory(ready=True)
     app.ser = serial_device

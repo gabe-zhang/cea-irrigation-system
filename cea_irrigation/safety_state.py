@@ -10,7 +10,7 @@ import threading
 import time
 
 logger = logging.getLogger("cea_irrigation.safety")
-DEFAULT_STATE_PATH = Path(__file__).resolve().parent.parent / "Data" / "safety_state.json"
+from cea_irrigation.settings import DEFAULT_STATE_PATH
 SAFETY_TAGS = ("safety_version", "safety_locked", "safety_generation", "safety_source", "safety_channels")
 
 
@@ -30,7 +30,7 @@ def safety_metadata(data):
         return None
 
 
-def newer(a, b):
+def is_newer_generation(a, b):
     return a != b and ((a - b) & 0xffffffff) < 0x80000000
 
 
@@ -155,7 +155,7 @@ class SafetyState:
             # A journal recovery can lose the old counter. Its explicit locked
             # storage-fault status is safe to adopt and must remain resolvable.
             recovered = status["safety_locked"] and status["safety_source"] == 3
-            if previous is not None and newer(previous, generation) and not recovered:
+            if previous is not None and is_newer_generation(previous, generation) and not recovered:
                 self.disconnect()
                 return "stale"
             self.ready = True
@@ -174,7 +174,7 @@ class SafetyState:
                     self.reset_generation = None
                     logger.warning("Controller confirms safety lock", extra={"event": "safety.controller_locked", "context": self.state})
                 return "locked"
-            if self.state["pending_trip"] or self.locked and (previous is None or not newer(generation, previous)):
+            if self.state["pending_trip"] or self.locked and (previous is None or not is_newer_generation(generation, previous)):
                 return "trip"
             if self.locked:
                 # The controller increments only on trip/explicit reset. A newer

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 LOGGER_NAME = "cea_irrigation"
 LOG_TIMEZONE = ZoneInfo("America/Chicago")
-DEFAULT_LOG_DIR = Path(__file__).resolve().parent.parent / "Data" / "logs"
+from cea_irrigation.settings import DEFAULT_LOG_DIR
 MAX_BYTES = 5 * 1024 * 1024
 BACKUP_COUNT = 5
 _logger = logging.getLogger(LOGGER_NAME)

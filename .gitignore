@@ -25,3 +25,7 @@ tests/yolo_runs/
 scripts/**slide**
 scripts/dev/
 .agents/
+
+# Machine-specific desktop setup (kept locally)
+/scripts/install_desktop.py
+/tests/test_desktop_install.py

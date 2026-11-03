@@ -15,7 +15,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-import gui.psc_irr_gui as gui
+import cea_irrigation.ui.main_window as gui
 from tests.mock_telemetry import generate_mock_data
 
 
@@ -40,9 +40,9 @@ def capture_window_crop(widget: tk.Misc, out_path: Path) -> None:
 
 
 def main():
-    artifact_dir = Path("Data/script_output")
+    artifact_dir = Path(__file__).resolve().parents[1] / "dev" / "output" / "screenshots"
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    sample = cv2.imread("tests/samples/20260909_172410_497.jpg")
+    sample = cv2.imread(str(Path(__file__).resolve().parent / "samples" / "20260909_172410_497.jpg"))
     if sample is None:
         sample = np.full((480, 640, 3), (35, 180, 45), dtype=np.uint8)
     today = date.today()
@@ -63,9 +63,13 @@ def main():
                 modified.append(row)
             with path.open("w", newline="") as file:
                 csv.writer(file).writerows(modified)
+        from cea_irrigation.ui import plots
+        from cea_irrigation import safety_state
         stack.enter_context(patch.object(gui, "TELEMETRY_DIR", telemetry_dir))
+        stack.enter_context(patch.object(plots, "TELEMETRY_DIR", telemetry_dir))
+        stack.enter_context(patch.object(safety_state, "DEFAULT_STATE_PATH", telemetry_dir / "safety_state.json"))
         stack.enter_context(patch.object(gui, "Camera"))
-        stack.enter_context(patch.object(gui, "PlantAIDetector"))
+        stack.enter_context(patch.object(gui, "PlantDetector"))
         for name in ("_init_serial", "_camera_loop", "_start_periodic_loggers", "_start_auto_ticker"):
             stack.enter_context(patch.object(gui.MainWindow, name))
         app = gui.MainWindow()

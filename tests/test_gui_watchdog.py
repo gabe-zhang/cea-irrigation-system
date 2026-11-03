@@ -13,8 +13,8 @@ from pathlib import Path
 import sys
 import time
 import tkinter as tk
-from scripts.gui_watchdog import GuiWatchdog
-from scripts.logging_config import configure_logging
+from cea_irrigation.gui_watchdog import GuiWatchdog
+from cea_irrigation.logging_config import configure_logging
 directory = Path(sys.argv[1])
 configure_logging('gui', log_dir=directory)
 root = tk.Tk()
@@ -79,7 +79,7 @@ root.mainloop()""")
 
 
 def test_diagnostic_file_failure_does_not_stop_gui(tmp_path, caplog):
-    from scripts.gui_watchdog import GuiWatchdog
+    from cea_irrigation.gui_watchdog import GuiWatchdog
     from unittest.mock import MagicMock
 
     blocked = tmp_path / "blocked"

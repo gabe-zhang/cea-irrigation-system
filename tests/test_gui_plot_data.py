@@ -7,8 +7,9 @@ import tkinter as tk
 
 import pytest
 
-from gui.psc_irr_gui import PlotWindow, read_historical_telemetry, telemetry_range_bounds, range_date_label
-import gui.psc_irr_gui as gui
+from cea_irrigation.ui.plots import TelemetryPlotWindow, range_date_label
+from cea_irrigation.telemetry import read_historical_telemetry, telemetry_range_bounds
+import cea_irrigation.ui.plots as gui
 from tests.mock_telemetry import HEADER
 
 
@@ -35,7 +36,7 @@ def test_historical_light_sorting_nulls_and_zero(tmp_path):
 def plotter():
     root = tk.Tk()
     root.withdraw()
-    plot = PlotWindow(root, lambda: {
+    plot = TelemetryPlotWindow(root, lambda: {
         "moisture_pct": [40, None, 50, 60], "soil_temp": 22,
         "temp": 24, "humidity": 58, "light": 1200,
     })

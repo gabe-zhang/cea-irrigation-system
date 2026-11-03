@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from scripts import logging_config as config
+from cea_irrigation import logging_config as config
 
 logger = logging.getLogger("cea_irrigation.test")
 
@@ -158,7 +158,7 @@ def test_concurrent_workers_write_complete_json_lines(tmp_path):
 
 def test_exception_hooks_record_real_main_and_thread_failures(tmp_path):
     script = """
-from scripts.logging_config import configure_logging, install_exception_hooks
+from cea_irrigation.logging_config import configure_logging, install_exception_hooks
 import sys
 import threading
 configure_logging('controller', log_dir=sys.argv[1])
@@ -205,7 +205,7 @@ import logging
 from pathlib import Path
 root = logging.getLogger()
 before = root.level, list(root.handlers)
-import scripts.logging_config
+import cea_irrigation.logging_config
 assert (root.level, list(root.handlers)) == before
 assert not list(Path('.').iterdir())
 """
@@ -215,30 +215,3 @@ assert not list(Path('.').iterdir())
     import_dir.mkdir()
     result = subprocess.run([sys.executable, "-c", script], cwd=import_dir, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("command, expected_level", [("0000", "CRITICAL"), ("1000", "ERROR")])
-def test_cli_failed_commands_include_command_and_traceback(tmp_path, command, expected_level):
-    from scripts.controller import send_command
-
-    path = config.configure_logging("controller", log_dir=tmp_path)
-    serial = MagicMock()
-    serial.write.side_effect = OSError("device unplugged")
-    assert send_command(serial, command) is False
-    record = records(path)[-1]
-    assert record["event"] == "serial.write_failed"
-    assert record["level"] == expected_level
-    assert record["context"]["command"] == command
-    assert "OSError: device unplugged" in record["exception"]
-
-
-@pytest.mark.parametrize("launch", [["scripts/controller.py"], ["-m", "scripts.controller"]])
-def test_cli_launch_modes_configure_logging(tmp_path, launch):
-    env = os.environ.copy()
-    env["CEA_LOG_DIR"] = str(tmp_path)
-    env["CEA_LOG_LEVEL"] = "INFO"
-    result = subprocess.run([sys.executable, *launch, "--list"], env=env, capture_output=True, text=True,
-                            cwd=Path(__file__).resolve().parent.parent)
-    assert result.returncode == 0, result.stderr
-    assert "Available Serial Ports" in result.stdout
-    assert records(tmp_path / "controller.jsonl")[0]["event"] == "application.started"

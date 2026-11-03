@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-import gui.psc_irr_gui as gui
+import cea_irrigation.ui.main_window as gui
 
 
 def mask(app):
