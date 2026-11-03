@@ -50,7 +50,7 @@ from cea_irrigation.safety_state import SafetyState, SAFETY_TAGS
 from cea_irrigation.settings import (
     DATA_DIR, TELEMETRY_DIR, IMAGES_DIR, AUTO_WATERING_DIR,
     BAUDRATE, SOIL_WATER_SETPOINT, AUTO_TARGET_PCT, MAX_WATERING_SEC,
-    AUTO_CHECK_INTERVAL_MS, AUTO_START_READINGS, WATERING_RECORD_EVERY,
+    AUTO_CHECK_INTERVAL_MS, AUTO_START_READINGS, WATERING_RECORD_EVERY, AUTO_MAX_WATERING_SEC,
     PAN_MIN, PAN_MAX, TILT_MIN, TILT_MAX, PAN_HOME, TILT_HOME, GIMBAL_STEP,
     parse_interval_to_ms,
 )
@@ -97,8 +97,6 @@ class MainWindow(tk.Tk):
             "relays": "0000", "pan": PAN_HOME, "tilt": TILT_HOME
         }
         self.safety = SafetyState()
-        self._safety_window = None
-        self._safety_warning_shown = False
         self._safety_error = None
         self._safety_status_issue = None
         self.current_pan, self.current_tilt = PAN_HOME, TILT_HOME
@@ -198,7 +196,6 @@ class MainWindow(tk.Tk):
 
         # Build Sidebar Cards
         self._build_sidebar_cards()
-        self._build_safety_warning()
 
         self.plotter = TelemetryPlotWindow(
             self,
@@ -217,86 +214,12 @@ class MainWindow(tk.Tk):
         self._start_periodic_loggers()
         self._start_auto_ticker()
 
-    def _build_safety_warning(self) -> None:
-        self.safety_panel = tk.Frame(self.sidebar_content, bg="#fff3cd")
-        self.safety_panel.pack(fill=tk.X, padx=10, pady=5, before=self.sidebar_content.winfo_children()[0])
-        self.safety_banner = tk.Label(self.safety_panel, wraplength=self.margin_w - 40,
-                                      bg="#fff3cd", fg="#842029", font=("arial", 14, "bold"),
-                                      justify=tk.LEFT, padx=8, pady=8)
-        self.safety_banner.pack(fill=tk.X)
-        self.safety_banner.bind("<Button-1>", lambda _event: self._show_safety_warning())
-        self.safety_resume_button = tk.Button(self.safety_panel, text="Resolved — resume watering",
-                                             command=self._resolve_safety, state=tk.DISABLED)
-        self.safety_resume_button.pack(fill=tk.X, padx=8, pady=(0, 8))
-        self._refresh_safety_ui()
-
     def _refresh_safety_ui(self) -> None:
-        if self.safety.locked:
-            context = self.safety.state["context"]
-            mask = context.get("channel_mask", 0)
-            channels = ", ".join(f"W{i + 1}" for i in range(4) if mask & (1 << i))
-            detail = f" ({channels})" if channels else ""
-            reason = {"safety_timeout": "Watering reached the 60-second safety limit",
-                      "firmware_timeout": "A pump reached the 60-second safety limit",
-                      "controller_lock": "Controller safety stop",
-                      "state_unavailable": "Saved safety status cannot be read"}.get(
-                          context.get("reason"), "Controller safety stop")
-            if context.get("source") == 3:
-                reason = "Saved controller safety state needs recovery"
-            text = f"ALL PUMPS LOCKED{detail}\n{reason}\n"
-            text += f"Triggered: {context.get('timestamp', 'unknown time')}\n"
-            text += "Check water, tubing, pump and sensor, then click Resolved below."
-            if not self.safety.online:
-                text += "\nWaiting for current controller status before reset."
-            if self._safety_error:
-                text += "\n" + self._safety_error
-        elif self.safety.storage_error:
-            text = self.safety.storage_error
-        elif not self.safety.can_water:
-            text = "Watering paused: waiting for current safety status from the controller."
-        else:
-            text = ""
-        if text and self._safety_status_issue:
-            text += "\n" + self._safety_status_issue
-        if text and self.safety.reset_generation is not None:
-            text += "\nReset requested; waiting for confirmation."
-        self.safety_banner.configure(text=text)
-        if text:
-            self.safety_panel.pack(fill=tk.X, padx=10, pady=5, before=self.sidebar_content.winfo_children()[0])
-        else:
-            self.safety_panel.pack_forget()
-        can_resolve = (self.safety.online and self.safety.locked
-                       and not self.safety.state["pending_trip"]
-                       and self.safety.reset_generation is None)
-        self.safety_resume_button.configure(state=tk.NORMAL if can_resolve else tk.DISABLED)
-        for button in self.water_btns:
-            button.configure(state=tk.NORMAL if self.safety.can_water and not self.auto_var.get() else tk.DISABLED)
-        if self.safety.locked and not self._safety_warning_shown:
-            self._show_safety_warning()
-        if self._safety_window and self._safety_window.winfo_exists():
-            self._safety_message.set(text)
-            self._safety_resolve_button.configure(state=tk.NORMAL if can_resolve else tk.DISABLED)
-            if not self.safety.locked and not self.safety.storage_error:
-                self._safety_window.destroy()
-                self._safety_window = None
-                self._safety_warning_shown = False
-
-    def _show_safety_warning(self) -> None:
-        if not self.safety.locked:
-            return
-        if self._safety_window and self._safety_window.winfo_exists():
-            self._safety_window.lift()
-            return
-        self._safety_warning_shown = True
-        self._safety_window = tk.Toplevel(self)
-        self._safety_window.title("Pump safety stop — all pumps locked")
-        self._safety_window.transient(self)
-        self._safety_message = tk.StringVar(value=self.safety_banner.cget("text"))
-        tk.Label(self._safety_window, textvariable=self._safety_message, wraplength=440,
-                 justify=tk.LEFT, font=("arial", 14), padx=18, pady=18).pack()
-        self._safety_resolve_button = tk.Button(self._safety_window, text="Resolved — resume watering",
-            command=self._resolve_safety, state=self.safety_resume_button.cget("state"))
-        self._safety_resolve_button.pack(padx=18, pady=(0, 18))
+        """Keep pump controls available only for channels that can water."""
+        for channel, button in enumerate(self.water_btns):
+            enabled = (self.safety.can_water and not self.auto_var.get()
+                       and not self.safety.channel_locked(channel))
+            button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
 
     def _inhibit_watering(self) -> None:
         for i, job in enumerate(self._relay_timers):
@@ -346,7 +269,6 @@ class MainWindow(tk.Tk):
             self._safety_error = None
             self._below_threshold_counts = [0] * len(self.water_vars)
             self._auto_checked_sequence = self._telemetry_sequence + 1
-            self._safety_warning_shown = False
         if self.safety.locked and data.get("relays") == "0000" and getattr(self, "_safety_off_generation", None) != self.safety.state["generation"]:
             self._safety_off_generation = self.safety.state["generation"]
             logger.info("Controller reports all relay outputs OFF", extra={"event": "safety.outputs_off", "context": self.safety.state})
@@ -378,9 +300,10 @@ class MainWindow(tk.Tk):
         self.soil_water_setpoint.set(new_val)
 
     def _adjust_duration(self, delta: int) -> None:
-        """Adjust pump time duration by delta seconds, clamped to [1, 60]."""
+        """Adjust pump duration within the current mode's limit."""
         cur = self.pump_duration_var.get()
-        new_val = max(1, min(60, cur + delta))
+        limit = AUTO_MAX_WATERING_SEC if self.auto_var.get() else MAX_WATERING_SEC
+        new_val = max(1, min(limit, cur + delta))
         self.pump_duration_var.set(new_val)
         self.pump_duration_display.set(f" {new_val} sec")
         # Keep off_value_display in sync when Time method is selected
@@ -423,6 +346,7 @@ class MainWindow(tk.Tk):
         In AUTO mode the dropdown is fully interactive.
         """
         is_auto = bool(self.auto_var.get())
+        self._adjust_duration(0)
         if not is_auto:
             self.off_method_var.set("Time")
             self._on_off_method_change()
@@ -848,7 +772,8 @@ class MainWindow(tk.Tk):
             previous = self._below_threshold_counts
             self._below_threshold_counts = [
                 (previous[ch] if ch < len(previous) else 0) + 1
-                if ch < len(moistures) and moistures[ch] is not None and moistures[ch] < setpoint
+                if not self.safety.channel_locked(ch)
+                and ch < len(moistures) and moistures[ch] is not None and moistures[ch] < setpoint
                 else 0
                 for ch in range(len(self.water_vars))
             ]
@@ -866,7 +791,7 @@ class MainWindow(tk.Tk):
         setpoint = float(self.soil_water_setpoint.get())
         active_channels = [
             ch for ch, m in enumerate(moistures[:len(self.water_vars)])
-            if m is not None and m < setpoint
+            if not self.safety.channel_locked(ch) and m is not None and m < setpoint
             and ch < len(self._below_threshold_counts)
             and self._below_threshold_counts[ch] >= AUTO_START_READINGS
         ]
@@ -880,7 +805,7 @@ class MainWindow(tk.Tk):
             if self._auto_off_method not in ("SW", "Time"):
                 raise ValueError("Unknown irrigation turn-off method")
             self._auto_duration_sec = max(
-                1, min(MAX_WATERING_SEC, int(self.pump_duration_var.get()))
+                1, min(AUTO_MAX_WATERING_SEC, int(self.pump_duration_var.get()))
             )
             run_stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             self._auto_run_dir = AUTO_WATERING_DIR / run_stamp
@@ -891,7 +816,7 @@ class MainWindow(tk.Tk):
             self._below_threshold_counts = [0] * len(self.water_vars)
             self._watering_record_count = 0
             self._auto_safety_job = self.after(
-                MAX_WATERING_SEC * 1000, self._auto_safety_stop
+                AUTO_MAX_WATERING_SEC * 1000, self._auto_safety_stop
             )
             if self._auto_off_method == "Time":
                 self._auto_time_job = self.after(
@@ -904,7 +829,7 @@ class MainWindow(tk.Tk):
                 "run_id": run_stamp, "channels": [c + 1 for c in active_channels],
                 "off_method": self._auto_off_method, "duration_sec": self._auto_duration_sec,
                 "start_threshold_pct": setpoint, "stop_threshold_pct": self.soil_water_stop_setpoint.get(),
-                "moisture_pct": moistures, "safety_timeout_sec": MAX_WATERING_SEC,
+                "moisture_pct": moistures, "safety_timeout_sec": AUTO_MAX_WATERING_SEC,
             }})
         except Exception:
             logger.exception("Automatic watering startup failed", extra={"event": "watering.start_failed"})
@@ -954,19 +879,25 @@ class MainWindow(tk.Tk):
         self._auto_safety_job = None
         if self._auto_watering_active:
             # At a shared deadline, planned Time completion is an ordinary stop.
-            # A firmware timeout reported independently still always locks.
             if self._auto_off_method == "Time" and time.monotonic() - self._auto_start_time >= self._auto_duration_sec:
                 self._finish_auto_watering()
                 return
+            # Channels that already reached target stay available. All outputs
+            # go OFF before the persistent rest deadlines are written.
             channels = list(self._auto_channels_active)
-            self.safety.trip({"reason": "safety_timeout", "channel_mask": sum(1 << ch for ch in channels),
-                "run_id": self._auto_run_dir.name if self._auto_run_dir else None,
-                "elapsed_sec": time.monotonic() - self._auto_start_time,
-                "moisture_pct": self.telemetry.get("moisture_pct", [])},
-                stop=lambda: self._finish_auto_watering(reason="safety_timeout"))
-            logger.warning("Hard watering safety timeout reached", extra={"event": "watering.safety_stop", "context": {"timeout_sec": MAX_WATERING_SEC}})
-            self._inhibit_watering()
-            self.send_command(self.safety.trip_command())
+            self._finish_auto_watering(reason="safety_timeout")
+            try:
+                target = float(self.soil_water_stop_setpoint.get())
+                moistures = self.telemetry.get("moisture_pct", [])
+                channels = [ch for ch in channels
+                            if ch >= len(moistures) or moistures[ch] is None
+                            or not np.isfinite(moistures[ch]) or moistures[ch] < target]
+            except (ValueError, TypeError, tk.TclError):
+                logger.exception("Cannot read moisture target at automatic stop")
+            if channels:
+                self.safety.lock_channels(channels)
+            logger.warning("Automatic watering limit reached", extra={"event": "watering.safety_stop",
+                "context": {"timeout_sec": AUTO_MAX_WATERING_SEC, "channels": [ch + 1 for ch in channels]}})
             self._refresh_safety_ui()
 
     def _auto_watering_monitor(self) -> None:
@@ -988,7 +919,7 @@ class MainWindow(tk.Tk):
                 if elapsed >= self._auto_duration_sec:
                     self._finish_auto_watering()
                     return
-            if elapsed >= MAX_WATERING_SEC:
+            if elapsed >= AUTO_MAX_WATERING_SEC:
                 self._auto_safety_stop()
                 return
             if self._auto_off_method != "Time":
@@ -1081,6 +1012,7 @@ class MainWindow(tk.Tk):
             btn.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=2, ipady=14, pady=2)
             self.water_btns.append(btn)
             self._relay_timers.append(None)
+        self._refresh_safety_ui()
 
     def _on_auto_toggle(self) -> None:
         is_auto = bool(self.auto_var.get())
@@ -1097,9 +1029,7 @@ class MainWindow(tk.Tk):
             # In Manual: force Time turn-off and disable dropdown
             self.off_method_var.set("Time")
         self._on_irr_mode_change()
-        state = tk.DISABLED if is_auto or not self.safety.can_water else tk.NORMAL
-        for b in self.water_btns:
-            b.config(state=state, disabledforeground="#9e9e9e")
+        self._refresh_safety_ui()
         # Stop any existing run on either mode transition. Old callbacks must
         # never re-energize pumps after the user has switched to MANUAL.
         self._finish_auto_watering(reason="mode_changed")
@@ -1150,6 +1080,9 @@ class MainWindow(tk.Tk):
         if not self.safety.can_water or self.auto_var.get():
             return
         if relay_idx is not None:
+            if self.safety.channel_locked(relay_idx):
+                self.water_vars[relay_idx].set(0)
+                return
             # One-shot timed run for this relay
             is_on = bool(self.water_vars[relay_idx].get())
             logger.info("Manual relay toggle requested", extra={"event": "watering.manual_requested", "context": {
@@ -1192,7 +1125,9 @@ class MainWindow(tk.Tk):
         command = cmd.strip()
         is_bitmask = bool(command) and all(c in "01" for c in command)
         is_stop = is_bitmask and "1" not in command
-        if is_bitmask and not is_stop and not self.safety.can_water:
+        if is_bitmask and not is_stop and (not self.safety.can_water
+                or any(bit == "1" and self.safety.channel_locked(ch)
+                       for ch, bit in enumerate(command))):
             logger.warning("Pump ON command blocked by safety state", extra={"event": "safety.command_blocked", "context": {"command": command}})
             return False
         if self.ser and self.ser.is_open:
@@ -1319,7 +1254,8 @@ class MainWindow(tk.Tk):
             # A wet/missing reading between ticker checks breaks the dry streak.
             setpoint = float(self.soil_water_setpoint.get())
             for ch in range(len(self._below_threshold_counts)):
-                if not self.auto_var.get() or ch >= len(moist) or moist[ch] is None or moist[ch] >= setpoint:
+                if (self.safety.channel_locked(ch) or not self.auto_var.get()
+                        or ch >= len(moist) or moist[ch] is None or moist[ch] >= setpoint):
                     self._below_threshold_counts[ch] = 0
 
     def _serial_reader(self) -> None:

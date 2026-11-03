@@ -140,3 +140,44 @@ def test_production_parser_preserves_complete_safety_status():
                   "safety_version,1,safety_locked,1,safety_generation,7,safety_source,1,safety_channels,3")
     assert safety_metadata(data)["safety_generation"] == 7
     assert data["soil"] == [432, 408, 427, 424]
+
+
+def test_independent_pump_deadlines_survive_restart_and_controller_reset(tmp_path, monkeypatch):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr("cea_irrigation.safety_state.time.time", lambda: now[0])
+    path = tmp_path / "state.json"
+    state = SafetyState(path)
+    state.observe(status())
+    state.lock_channels([0])
+    now[0] += 3600
+    state.lock_channels([2])
+    restored = SafetyState(path)
+    restored.observe(status(1, 1, 1, 8))
+    restored.observe(status(0, 2))
+    assert restored.can_water
+    assert [restored.channel_locked(ch) for ch in range(4)] == [True, False, True, False]
+    now[0] += 23 * 3600
+    assert not restored.channel_locked(0)
+    assert restored.channel_locked(2)
+    now[0] += 3600
+    assert not restored.channel_locked(2)
+
+
+def test_legacy_state_defaults_to_no_channel_rests(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"version": 1, "locked": False, "pending_trip": False,
+                               "generation": 0, "context": {}}))
+    state = SafetyState(path)
+    assert state.observe(status()) == "ready"
+    assert not any(state.channel_locked(ch) for ch in range(4))
+
+
+@pytest.mark.parametrize("deadlines", [[0], [0, 0, 0, -1], [0, 0, 0, float("nan")],
+                                      [0, 0, 0, "tomorrow"], None])
+def test_invalid_pump_deadlines_inhibit_watering(tmp_path, deadlines):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"version": 1, "locked": False, "pending_trip": False,
+        "generation": 0, "context": {}, "channel_lock_until": deadlines}))
+    state = SafetyState(path)
+    assert state.locked
+    assert not state.can_water

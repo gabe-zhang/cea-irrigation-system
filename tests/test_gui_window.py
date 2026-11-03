@@ -475,11 +475,11 @@ def test_read_historical_telemetry_flow_rate_and_events(tmp_path):
     assert ev1["pump"] == 0
     # Historical events use the existing 60-second safety cap, even for
     # older logs containing a longer run.
-    assert ev1["volume"] == 8.33
+    assert ev1["volume"] == pytest.approx(0.4)
     assert ev1["duration"] == 60.0
 
     assert ev2["pump"] == 1
-    assert ev2["volume"] == 8.33
+    assert ev2["volume"] == pytest.approx(0.4)
     assert ev2["duration"] == 60.0
 
 
@@ -527,9 +527,9 @@ def test_plot_window_historical_water_volume_axis_and_bars(headless_app, tmp_pat
     # Check secondary water volume axis
     ax_moist = plotter.fig.axes[2]  # Subplot 2,1,2 (ax_moist)
     ax_vol = plotter.fig.axes[3]    # Twinx secondary axis (ax_vol)
-    assert "Water volume" in ax_vol.get_ylabel()
+    assert "Water per plant" in ax_vol.get_ylabel()
     assert "mL" in ax_vol.get_ylabel()
-    assert ax_vol.get_ylim() == (0.0, 1000.0)
+    assert ax_vol.get_ylim() == (0.0, 250.0)
 
     # Check that pump event bars were plotted on ax_vol
     bars = [c for c in ax_vol.containers]
@@ -584,7 +584,7 @@ def test_dropdown_helper_preserves_command_and_cleans_up_trace(headless_app):
 @pytest.mark.parametrize("variable_name,down_name,up_name,initial,step,low,high,method", [
     ("soil_water_setpoint", "btn_start_down", "btn_start_up", 40, 5, 10, 90, "SW"),
     ("soil_water_stop_setpoint", "btn_off_down", "btn_off_up", 80, 5, 10, 100, "SW"),
-    ("pump_duration_var", "btn_off_down", "btn_off_up", 10, 1, 1, 60, "Time"),
+    ("pump_duration_var", "btn_off_down", "btn_off_up", 10, 1, 1, 15, "Time"),
 ])
 def test_adjustment_arrows_keep_steps_bounds_and_repeat(
         headless_app, variable_name, down_name, up_name, initial, step, low, high, method):

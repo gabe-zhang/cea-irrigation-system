@@ -21,7 +21,7 @@ def test_watering_logs_explain_run_and_safety_stop(watering, caplog):
     app, clock = watering
     caplog.set_level(logging.INFO, logger="cea_irrigation")
     app._start_auto_watering()
-    clock.advance(gui.MAX_WATERING_SEC)
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
     events = {getattr(record, "event", None): record for record in caplog.records}
     started = events["watering.auto_started"].context
     stopped = events["watering.auto_stopped"].context
@@ -29,7 +29,7 @@ def test_watering_logs_explain_run_and_safety_stop(watering, caplog):
     assert started["moisture_pct"][:2] == [35.8, 37.0]
     assert started["run_id"] == stopped["run_id"]
     assert stopped["reason"] == "safety_timeout"
-    assert stopped["elapsed_sec"] == gui.MAX_WATERING_SEC
+    assert stopped["elapsed_sec"] == gui.AUTO_MAX_WATERING_SEC
     assert events["watering.safety_stop"].levelno == logging.WARNING
     assert mask(app) == b"0000\n"
 
@@ -59,7 +59,7 @@ def test_recorded_sw_run_stops_channel_two_then_hard_stops_channel_one(watering)
     app._start_auto_watering()
     assert mask(app) == b"1100\n"
     # Values from the September 30 10:01:12 telemetry record.
-    clock.advance(59)
+    clock.advance(14)
     receive(app, [37.2, 84.2, 100.0, 100.0])
     assert mask(app) == b"1000\n"
     assert app._auto_channels_active == [0]
@@ -78,7 +78,7 @@ def test_time_mode_stops_at_duration_bounded_by_safety_limit(watering, duration)
     app.pump_duration_var.set(duration)
     app._start_auto_watering()
     receive(app, [100.0] * 4)
-    deadline = min(duration, gui.MAX_WATERING_SEC)
+    deadline = min(duration, gui.AUTO_MAX_WATERING_SEC)
     clock.advance(deadline - 0.01)
     assert mask(app) == b"1100\n"  # SW target does not stop a Time run.
     clock.advance(0.01)
@@ -164,12 +164,11 @@ def test_control_error_stops_pumps_and_camera_error_cannot_disable_safety(wateri
     receive(app, [35.8, 37.0, 100.0, 100.0])
     assert app._auto_watering_active
     app.camera.capture_array.assert_called_once()
-    clock.advance(gui.MAX_WATERING_SEC)
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
     assert mask(app) == b"0000\n"
     receive(app, app.telemetry["moisture_pct"])
-    app._resolve_safety()
-    receive(app, app.telemetry["moisture_pct"])
-    app._below_threshold_counts = [3, 3, 0, 0]
+    receive(app, [100, 100, 30, 100])
+    app._below_threshold_counts = [0, 0, 3, 0]
     app._start_auto_watering()
     monkeypatch.setattr(app.soil_water_stop_setpoint, "get", MagicMock(side_effect=ValueError("invalid target")))
     clock.advance(2)
@@ -182,9 +181,32 @@ def test_safety_callback_stops_without_monitor_and_wall_clock_is_irrelevant(wate
     app._start_auto_watering()
     clock.cancel(app._auto_monitor_job)
     with patch.object(gui.time, "time", return_value=-1000000):
-        clock.advance(gui.MAX_WATERING_SEC)
+        clock.advance(gui.AUTO_MAX_WATERING_SEC)
     assert mask(app) == b"0000\n"
     assert not app._auto_watering_active
+
+
+def test_deadline_stops_pumps_even_if_target_setting_cannot_be_read(watering, monkeypatch):
+    app, clock = watering
+    app._start_auto_watering()
+    clock.cancel(app._auto_monitor_job)
+    monkeypatch.setattr(app.soil_water_stop_setpoint, "get", MagicMock(side_effect=ValueError("bad target")))
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
+    assert mask(app) == b"0000\n"
+    assert app.safety.channel_locked(0) and app.safety.channel_locked(1)
+
+
+def test_duration_controls_allow_60_manual_seconds_and_clamp_auto_to_15(watering):
+    app, _ = watering
+    app.auto_var.set(0)
+    app._on_auto_toggle()
+    app._adjust_duration(100)
+    assert app.pump_duration_var.get() == 60
+    app.auto_var.set(1)
+    app._on_auto_toggle()
+    assert app.pump_duration_var.get() == 15
+    app._adjust_duration(1)
+    assert app.pump_duration_var.get() == 15
 
 
 def receive(app, moist):
@@ -272,48 +294,74 @@ def test_new_run_requires_three_new_checks_without_cooldown(watering):
     assert mask(app) == b"1000\n"
 
 
-def test_safety_stop_blocks_new_readings_until_explicit_resolution(watering):
+def test_timed_out_channels_skip_checks_then_resume_after_24_hours(watering, monkeypatch):
     app, clock = watering
+    monkeypatch.setattr(gui.time, "time", lambda: 1_800_000_000 + clock.now)
     app._start_auto_watering()
-    app._start_auto_ticker()
-    clock.advance(gui.MAX_WATERING_SEC)
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
     assert mask(app) == b"0000\n"
-    clock.advance(10)
-    assert not app._auto_watering_active
-    for _ in range(12):
-        check(app, clock, [30, 100, 100, 100])
-    assert mask(app) == b"0000\n"
-    assert app.safety.locked
-    app._resolve_safety()
-    receive(app, [30, 100, 100, 100])
     assert not app.safety.locked
+    assert app.safety.channel_locked(0) and app.safety.channel_locked(1)
+    deadline = app.safety.state["channel_lock_until"][0]
+    start_ticker(app)
+    for _ in range(3):
+        check(app, clock, [30, 30, 100, 100])
+    assert not app._auto_watering_active
+    assert app._below_threshold_counts == [0] * 4
+    # No ticks or stale telemetry are allowed to arm a pump during its rest.
+    clock.advance(deadline - gui.time.time() - 0.01)
+    assert app.safety.channel_locked(0)
+    clock.advance(0.01)
+    assert not app.safety.channel_locked(0)
     for _ in range(2):
         check(app, clock, [30, 100, 100, 100])
-        assert mask(app) == b"0000\n"
+        assert not app._auto_watering_active
     check(app, clock, [30, 100, 100, 100])
     assert mask(app) == b"1000\n"
+    # A consistently low sensor receives another bounded run the next day.
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
+    assert not app._auto_watering_active
+    assert app.safety.channel_locked(0)
 
 
-def test_lock_blocks_manual_direct_commands_and_survives_mode_toggles(watering):
+def test_only_unfinished_pump_rests_and_other_pumps_remain_available(watering):
     app, clock = watering
     app._start_auto_watering()
-    clock.advance(gui.MAX_WATERING_SEC)
-    receive(app, [30, 30, 30, 30])
+    receive(app, [30, 80, 100, 100])
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
+    assert app.safety.channel_locked(0)
+    assert not any(app.safety.channel_locked(ch) for ch in (1, 2, 3))
+    receive(app, [30, 30, 100, 100])
+    app._below_threshold_counts = [3, 3, 0, 0]
+    app._start_auto_watering()
+    assert app._auto_channels_active == [1]
+    assert mask(app) == b"0100\n"
+
+
+def test_pump_rest_blocks_manual_and_direct_commands_across_mode_changes(watering):
+    app, clock = watering
+    app._start_auto_watering()
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
+    receive(app, [30] * 4)
     app.auto_var.set(0)
     app._on_auto_toggle()
     app.ser.write.reset_mock()
+    app.water_vars[0].set(1)
+    app._send_manual_relays(0)
+    assert not app.send_command("1000")
+    app.ser.write.assert_not_called()
+    assert [str(button["state"]) for button in app.water_btns] == [
+        "disabled", "disabled", "normal", "normal"]
     app.water_vars[3].set(1)
     app._send_manual_relays(3)
-    assert not app.send_command("0001")
-    app.ser.write.assert_not_called()
-    assert all(str(button["state"]) == "disabled" for button in app.water_btns)
+    assert mask(app) == b"0001\n"
     app.auto_var.set(1)
     app._on_auto_toggle()
-    assert app.safety.locked
+    assert app.safety.channel_locked(0)
     assert not app._auto_watering_active
 
 
-def test_firmware_trip_cancels_other_active_pumps_and_manual_timer(watering):
+def test_firmware_trip_still_stops_outputs_without_warning_widgets(watering):
     app, clock = watering
     app.auto_var.set(0)
     app.water_vars[1].set(1)
@@ -326,87 +374,45 @@ def test_firmware_trip_cancels_other_active_pumps_and_manual_timer(watering):
     assert mask(app) == b"0000\n"
     assert app._relay_timers == [None] * 4
     assert not clock.jobs
-    assert app._safety_window.winfo_exists()
-    app._safety_window.destroy()
-    receive(app, [30] * 4)
-    assert app.safety.locked
-    assert "LOCKED" in app.safety_banner.cget("text")
-    assert app.safety_resume_button.winfo_manager() == "pack"
-    assert str(app.safety_resume_button.cget("state")) == "normal"
-    app._show_safety_warning()
-    assert app._safety_window.winfo_exists()
+    assert "safety_panel" not in app.__dict__
+    assert "_safety_window" not in app.__dict__
 
 
-def test_sidebar_resolution_waits_for_confirmation_then_hides_warning(watering):
+def test_reopening_gui_preserves_individual_rest_deadlines(watering, gui_app_factory, monkeypatch):
     app, clock = watering
-    app._test_controller_status.update(safety_locked="1", safety_generation="1",
-                                       safety_source="1", safety_channels="1")
-    receive(app, [30] * 4)
-    app._safety_window.destroy()
-    app.ser.reset_mock()
-    app.safety_resume_button.invoke()
-    assert app.safety.locked
-    assert mask(app) == b"0000\n"
-    assert app.ser.write.call_args_list[-1].args[0] == b"safety resolve 1\n"
-    assert str(app.safety_resume_button.cget("state")) == "disabled"
-    assert "waiting for confirmation" in app.safety_banner.cget("text")
-    receive(app, [30] * 4)
-    assert not app.safety.locked
-    assert app.safety_panel.winfo_manager() == ""
-    assert not app._auto_watering_active
-    assert app._below_threshold_counts == [0] * 4
-
-
-def test_reset_send_failure_keeps_warning_and_lock(watering):
-    app, clock = watering
+    monkeypatch.setattr(gui.time, "time", lambda: 1_800_000_000 + clock.now)
     app._start_auto_watering()
-    clock.advance(gui.MAX_WATERING_SEC)
-    receive(app, [30] * 4)
-    app.ser.write.side_effect = OSError("device lost")
-    app._resolve_safety()
-    assert app.safety.locked
-    assert "failed" in app._safety_message.get()
-
-
-def test_reopening_gui_restores_warning_and_requires_confirmed_reset(watering, gui_app_factory):
-    app, clock = watering
-    app._start_auto_watering()
-    clock.advance(gui.MAX_WATERING_SEC)
-    receive(app, [30] * 4)
+    receive(app, [30, 80, 100, 100])
+    clock.advance(gui.AUTO_MAX_WATERING_SEC)
+    deadline = app.safety.state["channel_lock_until"][0]
+    clock.advance(3600)
     reopened = gui_app_factory()
-    reopened.withdraw()
     reopened.ser = app.ser
-    assert reopened.safety.locked
-    assert reopened._safety_window.winfo_exists()
-    assert "LOCKED" in reopened.safety_banner.cget("text")
-    assert str(reopened.safety_resume_button.cget("state")) == "disabled"
-    reopened._below_threshold_counts = [3] * 4
-    reopened._start_auto_watering()
-    assert not reopened._auto_watering_active
+    assert not reopened.safety.locked
+    assert reopened.safety.channel_locked(0)
+    assert not reopened.safety.channel_locked(1)
+    assert reopened.safety.state["channel_lock_until"][0] == deadline
     data = {**app.telemetry, **app._test_controller_status, "relays": "0000"}
     reopened._receive_telemetry(data, [30] * 4)
-    assert str(reopened.safety_resume_button.cget("state")) == "normal"
-    reopened._resolve_safety()
-    assert reopened.safety.locked
-    reopened._receive_telemetry({**data, **app._test_controller_status}, [30] * 4)
-    assert not reopened.safety.locked
-    assert not reopened._auto_watering_active
-    assert reopened._below_threshold_counts == [0] * 4
+    reopened._below_threshold_counts = [3] * 4
+    reopened._start_auto_watering()
+    assert reopened._auto_channels_active == [1, 2, 3]
 
-def test_controller_rejected_reset_is_visible_and_remains_locked(watering):
-    app, clock = watering
-    app._start_auto_watering()
-    clock.advance(gui.MAX_WATERING_SEC)
+
+def test_controller_reset_errors_keep_internal_fault_without_popup(watering):
+    app, _ = watering
+    app._test_controller_status.update(safety_locked="1", safety_generation="1",
+                                       safety_source="1", safety_channels="1")
     receive(app, [30] * 4)
     app.safety.resolve_command()
     app._receive_safety_error("ERR: Safety reset rejected; refresh safety status")
     assert app.safety.locked
     assert app.safety.reset_generation is None
-    assert "rejected" in app._safety_message.get()
+    assert "_safety_window" not in app.__dict__
 
 
-def test_missing_safety_status_blocks_start_without_creating_fault(watering):
-    app, clock = watering
+def test_missing_safety_status_blocks_start_without_warning_widgets(watering):
+    app, _ = watering
     old_data = {tag: value for tag, value in app.telemetry.items() if tag not in gui.SAFETY_TAGS}
     app._receive_telemetry(old_data, [30] * 4)
     app._below_threshold_counts = [3] * 4
@@ -414,16 +420,12 @@ def test_missing_safety_status_blocks_start_without_creating_fault(watering):
     assert not app._auto_watering_active
     assert not app.safety.locked
     assert not app.send_command("1111")
-    assert app.safety_panel.winfo_manager() == "pack"
-    assert app.safety_resume_button.winfo_manager() == "pack"
-    assert str(app.safety_resume_button.cget("state")) == "disabled"
-    assert "Update the Arduino firmware" in app.safety_banner.cget("text")
+    assert "safety_panel" not in app.__dict__
     receive(app, [30] * 4)
     assert app.safety.can_water
-    assert app.safety_panel.winfo_manager() == ""
 
 
-def test_normal_sixty_second_completion_never_hides_controller_timeout(watering):
+def test_normal_timed_completion_never_hides_controller_timeout(watering):
     app, clock = watering
     app.off_method_var.set("Time")
     app.pump_duration_var.set(60)

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ import threading
 import time
 
 logger = logging.getLogger("cea_irrigation.safety")
-from cea_irrigation.settings import DEFAULT_STATE_PATH
+from cea_irrigation.settings import DEFAULT_STATE_PATH, PUMP_LOCKOUT_SEC
 SAFETY_TAGS = ("safety_version", "safety_locked", "safety_generation", "safety_source", "safety_channels")
 
 
@@ -50,7 +51,7 @@ class SafetyState:
         self.storage_error = None
         self.reset_generation = None
         self.state = {"version": 1, "locked": False, "pending_trip": False,
-                      "generation": None, "context": {}}
+                      "generation": None, "context": {}, "channel_lock_until": [0.0] * 4}
         try:
             loaded = json.loads(self.path.read_text())
             generation = loaded.get("generation")
@@ -66,6 +67,11 @@ class SafetyState:
             for key in ("reason", "timestamp"):
                 if key in loaded["context"] and not isinstance(loaded["context"][key], str):
                     raise ValueError("Invalid saved safety context")
+            deadlines = loaded.setdefault("channel_lock_until", [0.0] * 4)
+            if (not isinstance(deadlines, list) or len(deadlines) != 4
+                    or any(type(value) not in (int, float) or not math.isfinite(value)
+                           or value < 0 for value in deadlines)):
+                raise ValueError("Invalid saved pump lock deadlines")
             self.state = loaded
         except FileNotFoundError:
             pass
@@ -88,6 +94,21 @@ class SafetyState:
     @property
     def can_water(self):
         return self.online and not self.locked and not self.storage_error
+
+    def channel_locked(self, channel):
+        """Expired pump rests automatically stop blocking that channel."""
+        return (0 <= channel < 4
+                and time.time() < self.state["channel_lock_until"][channel])
+
+    def lock_channels(self, channels):
+        """Persist independent 24-hour rests after the outputs have stopped."""
+        with self.mutex:
+            deadline = time.time() + PUMP_LOCKOUT_SEC
+            for channel in channels:
+                self.state["channel_lock_until"][channel] = deadline
+            self._save()
+            logger.info("Pumps resting for 24 hours", extra={"event": "watering.channels_locked",
+                        "context": {"channels": [ch + 1 for ch in channels], "until": deadline}})
 
     def _save(self):
         temporary = None

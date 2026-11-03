@@ -274,7 +274,7 @@ def read_historical_telemetry(
                 if i in active_runs:
                     run = active_runs.pop(i)
                     dur = max(1.0, min((dt - run["start"]).total_seconds(), float(MAX_WATERING_SEC)))
-                    vol = round(dur * PUMP_FLOW_RATE_LPS, 2)
+                    vol = dur * PUMP_FLOW_RATE_LPS
                     pump_events.append({
                         "timestamp": run["start"],
                         "pump": i,
@@ -286,7 +286,7 @@ def read_historical_telemetry(
         dur = max(1.0, min((run["last"] - run["start"]).total_seconds(), float(MAX_WATERING_SEC)))
         if dur <= 1.0 and rows:
             dur = 10.0
-        vol = round(dur * PUMP_FLOW_RATE_LPS, 2)
+        vol = dur * PUMP_FLOW_RATE_LPS
         pump_events.append({
             "timestamp": run["start"],
             "pump": i,

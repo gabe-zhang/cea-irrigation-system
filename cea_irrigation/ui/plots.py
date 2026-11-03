@@ -13,9 +13,9 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 import numpy as np
 from cea_irrigation.settings import TELEMETRY_DIR
-from cea_irrigation.settings import MAX_WATERING_SEC, PUMP_FLOW_RATE_LPS, SOIL_WATER_SETPOINT, AUTO_TARGET_PCT
+from cea_irrigation.settings import SOIL_WATER_SETPOINT, AUTO_TARGET_PCT
 from cea_irrigation.telemetry import read_historical_telemetry, telemetry_range_bounds
-from cea_irrigation.ui.widgets import range_date_label, visible_date, VISIBLE_DATE_FORMAT
+from cea_irrigation.ui.widgets import range_date_label
 
 # Plot styling
 AIR_TEMP_COLOR = "#d62728"
@@ -278,10 +278,11 @@ class TelemetryPlotWindow:
                     linewidth=1.5,
                 )
 
-        ax_vol.set_ylabel("Water volume, mL", fontsize=20, fontweight="bold", color="#0288d1")
+        ax_vol.set_ylabel("Water per plant, mL", fontsize=20, fontweight="bold", color="#0288d1")
         ax_vol.tick_params(axis="y", labelcolor="#0288d1", labelsize=16)
         ax_vol.grid(False)
-        ax_vol.set_ylim(0, 1000)
+        max_plant_ml = max((ev["volume"] * 1000.0 for ev in pump_events), default=0.0)
+        ax_vol.set_ylim(0, 250 if max_plant_ml > 100 else 100)
 
         # X-axis range and formatter
         ax_moist.set_xlim(first, last)
@@ -301,7 +302,7 @@ class TelemetryPlotWindow:
                 first_tick + timedelta(days=offset)
                 for offset in range(0, (last - first_tick).days + 1, tick_interval)
             ])
-            ax_moist.xaxis.set_major_formatter(mdates.DateFormatter(VISIBLE_DATE_FORMAT))
+            ax_moist.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
             xlabel = "Date"
         ax_moist.set_xlabel(xlabel, fontsize=18, fontweight="bold")
 
@@ -457,5 +458,3 @@ class TelemetryPlotWindow:
                 self.ani.event_source.stop()
             self.window.destroy()
             self.window, self.ani, self.canvas_widget = None, None, None
-
-

@@ -231,7 +231,7 @@ def test_recorded_csv_can_be_read_as_history(tmp_path, monkeypatch, data, moist,
 def test_constants_and_bounds():
     assert PAN_MIN == 0 and PAN_MAX == 130
     assert TILT_MIN == 0 and TILT_MAX == 60
-    assert PAN_HOME == 55 and TILT_HOME == 30
+    assert PAN_HOME == 90 and TILT_HOME == 35
     assert GIMBAL_STEP == 5
     assert BAUDRATE == 9600
     assert SOIL_WATER_SETPOINT == 40.0

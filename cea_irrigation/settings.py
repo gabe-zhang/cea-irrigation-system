@@ -8,18 +8,21 @@ BAUDRATE = 9600
 SOIL_WATER_SETPOINT = 40.0  # Auto irrigation starts below this moisture %
 AUTO_TARGET_PCT = 80.0  # Auto irrigation stops at this moisture %
 MAX_WATERING_SEC = 60  # hard safety timeout
+AUTO_MAX_WATERING_SEC = 15
+PUMP_LOCKOUT_SEC = 24 * 60 * 60
 AUTO_CHECK_INTERVAL_MS = 2000
 AUTO_START_READINGS = 3
 WATERING_RECORD_EVERY = 2  # Save every second fresh telemetry update during watering.
-PUMP_FLOW_RATE_LPH = 500.0  # Pump flow rate: 500 L/Hour
-PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_LPH / 3600.0  # ~0.13889 Liters/Second
+PUMP_FLOW_RATE_MLPS = 200.0 / 30.0  # Measured flow per plant, mL/second
+PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_MLPS / 1000.0
+PUMP_FLOW_RATE_LPH = PUMP_FLOW_RATE_LPS * 3600.0
 DRY_BASELINES = [432.0, 408.0, 427.0, 424.0]
 WET_BASELINES = [136.0, 92.0, 159.0, 160.0]
 
 # Hardware Safety Bounds and Home
 PAN_MIN, PAN_MAX = 0, 130
 TILT_MIN, TILT_MAX = 0, 60
-PAN_HOME, TILT_HOME = 55, 30
+PAN_HOME, TILT_HOME = 90, 35
 GIMBAL_STEP = 5  # degrees per nudge click
 
 # Runtime paths are resolved here; directories are created only during startup.

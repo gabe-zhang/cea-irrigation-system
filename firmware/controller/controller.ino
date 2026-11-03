@@ -38,8 +38,8 @@ struct ServoConfig {
 #define PAN  0
 #define TILT 1
 ServoConfig servos[] = {
-  { Servo(),  9, 0, 130, 55, 55, 0, false },  // Pan:  0-130°, home 55°
-  { Servo(), 10, 0,  60, 30, 30, 0, false },  // Tilt: 0-60°,  home 30°
+  { Servo(),  9, 0, 130, 90, 90, 0, false },  // Pan:  0-130°, home 90°
+  { Servo(), 10, 0,  60, 35, 35, 0, false },  // Tilt: 0-60°,  home 35°
 };
 
 void moveServo(int idx, int angle) {
@@ -358,7 +358,7 @@ void handleSerialCommands() {
   if (cmd.equalsIgnoreCase("h") || cmd.equalsIgnoreCase("c")) {
     moveServo(PAN,  servos[PAN].homeAngle);
     moveServo(TILT, servos[TILT].homeAngle);
-    Serial.println("ACK: Homed to Pan 55 deg, Tilt 30 deg");
+    Serial.println("ACK: Homed to Pan 90 deg, Tilt 35 deg");
     return;
   }
 

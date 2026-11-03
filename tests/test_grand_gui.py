@@ -7,7 +7,7 @@ Covers:
 4. Independent periodic data logger and clean image logger timers.
 5. Manual clean frame capture guarantee (no burned AI overlays).
 6. Real-time irrigation ticker (three fresh checks, AUTO gate).
-7. Automatic watering monitor (per-channel activation, target cutoff, 60s safety timeout).
+7. Automatic watering monitor (per-channel activation, target cutoff, 15s AUTO limit).
 8. TelemetryPlotWindow dynamic range switching (trace callback, static Matplotlib in-place rendering).
 9. Shutdown cleanup (canceling all background jobs and safety shutoff).
 """
@@ -30,7 +30,7 @@ from cea_irrigation.settings import parse_interval_to_ms
 from cea_irrigation.ui.plots import TelemetryPlotWindow
 from cea_irrigation.ui.main_window import (
     MainWindow,
-    MAX_WATERING_SEC,
+    AUTO_MAX_WATERING_SEC,
     AUTO_TARGET_PCT,
     SOIL_WATER_SETPOINT,
 )
@@ -350,7 +350,7 @@ def test_auto_watering_safety_timeout(headless_gui, tmp_path, monkeypatch):
         assert app._auto_channels_active == [0]
 
     # Simulate elapsed time surpassing the safety limit while still below target.
-    app._auto_start_time = time.monotonic() - (MAX_WATERING_SEC + 2)
+    app._auto_start_time = time.monotonic() - (AUTO_MAX_WATERING_SEC + 2)
     app.telemetry["moisture_pct"] = [60.0, 50.0, 50.0, 50.0]
 
     with patch.object(app, "after"):
@@ -360,8 +360,9 @@ def test_auto_watering_safety_timeout(headless_gui, tmp_path, monkeypatch):
         assert app._auto_channels_active == []
         assert [v.get() for v in app.water_vars] == [0, 0, 0, 0]
         app.ser.write.assert_any_call(b"0000\n")
-        app.ser.write.assert_called_with(b"safety trip 1\n")
-        assert app.safety.locked
+        app.ser.write.assert_called_with(b"0000\n")
+        assert app.safety.channel_locked(0)
+        assert not app.safety.locked
 
 
 # --- 6. TelemetryPlotWindow Dynamic Range Switching Tests ---
@@ -427,7 +428,7 @@ def test_plot_window_individual_pump_bars(headless_gui, tmp_path, monkeypatch):
     today = datetime.now().date()
     t_str = today.strftime("%Y%m%d")
     
-    # 4 pumps turn on at 10:00:00 and turn off at 10:00:06.840 (6.84 seconds -> 6.84 * (500/3600) = 0.950 L = 950 mL each)
+    # 4 pumps turn on at 10:00:00 and turn off at 10:00:06.840 (6.84 seconds -> 6.84 * (200/30) = 45.6 mL each)
     row_idle = f"{today} 09:59:00,400,400,400,400,40.0,40.0,40.0,40.0,22.0,24.0,50.0,1000,0000,55,30\n"
     row_on = f"{today} 10:00:00,400,400,400,400,40.0,40.0,40.0,40.0,22.0,24.0,50.0,1000,1111,55,30\n"
     row_off = f"{today} 10:00:06.840,400,400,400,400,45.0,45.0,45.0,45.0,22.0,24.0,50.0,1000,0000,55,30\n"
@@ -441,10 +442,10 @@ def test_plot_window_individual_pump_bars(headless_gui, tmp_path, monkeypatch):
     app.plot_range_var.set("day")
     plotter.toggle(True)
 
-    # Find the ax_vol secondary y-axis (ylabel is 'Water volume, mL')
+    # Find the ax_vol secondary y-axis (ylabel is 'Water per plant, mL')
     ax_vol = None
     for ax in plotter.fig.axes:
-        if "Water volume" in ax.get_ylabel():
+        if "Water per plant" in ax.get_ylabel():
             ax_vol = ax
             break
     assert ax_vol is not None, "Secondary water volume axis (ax_vol) not found"
@@ -453,9 +454,9 @@ def test_plot_window_individual_pump_bars(headless_gui, tmp_path, monkeypatch):
     patches = ax_vol.patches
     assert len(patches) == 4, f"Expected 4 separate pump bars, found {len(patches)}"
 
-    # Verify each bar represents that specific pump's volume (950 mL)
+    # Verify each bar represents that specific pump's volume (45.6 mL)
     for i, patch in enumerate(patches):
-        assert round(patch.get_height(), 1) == 950.0, f"Bar {i} height should be 950 mL, got {patch.get_height()}"
+        assert round(patch.get_height(), 1) == 45.6, f"Bar {i} height should be 45.6 mL, got {patch.get_height()}"
 
     # Verify bars have distinct x positions (due to per-pump time offsets)
     x_positions = [patch.get_x() for patch in patches]

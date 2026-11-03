@@ -8,6 +8,7 @@ import tkinter as tk
 import pytest
 
 from cea_irrigation.ui.plots import TelemetryPlotWindow, range_date_label
+from cea_irrigation.ui.widgets import visible_date
 from cea_irrigation.telemetry import read_historical_telemetry, telemetry_range_bounds
 import cea_irrigation.ui.plots as gui
 from tests.mock_telemetry import HEADER
@@ -30,6 +31,22 @@ def test_historical_light_sorting_nulls_and_zero(tmp_path):
         assert len(hist[key]) == len(hist["timestamps"])
     assert hist["pump_events"] == []
     assert read_historical_telemetry(tmp_path / "missing", "day")["light"] == []
+
+
+@pytest.mark.parametrize("duration,axis_max", [(5, 100), (15, 100), (16, 250), (30, 250)])
+def test_water_volume_uses_measured_rate_and_per_plant_axis(plotter, tmp_path, monkeypatch,
+                                                          duration, axis_max):
+    start = datetime.combine(date.today(), datetime.min.time()) + timedelta(hours=10)
+    stop = start + timedelta(seconds=duration)
+    def row(timestamp, mask):
+        return f"{timestamp},400,400,400,400,40,41,42,43,22,24,58,0,{mask},90,35\n"
+    (tmp_path / "telemetry_water.csv").write_text(HEADER + row(start, "1111") + row(stop, "0000"))
+    monkeypatch.setattr(gui, "TELEMETRY_DIR", tmp_path)
+    plotter._render_historical_figure("day")
+    bars = plotter.ax_vol.patches
+    assert len(bars) == 4
+    assert [bar.get_height() for bar in bars] == pytest.approx([duration * 200 / 30] * 4)
+    assert plotter.ax_vol.get_ylim() == (0, axis_max)
 
 
 @pytest.fixture
@@ -200,8 +217,8 @@ def test_historical_date_ticks_align_to_midnight(plotter, tmp_path, monkeypatch,
         assert all(gui.mdates.num2date(tick).time() == datetime.min.time() for tick in ticks)
         assert all(ticks[i + 1] - ticks[i] == pytest.approx(1 if mode == "week" else 5)
                    for i in range(len(ticks) - 1))
-        assert axis.xaxis.get_major_formatter()(ticks[0]) == gui.visible_date(first_midnight)
-    assert gui.visible_date(first) in plotter.fig._suptitle.get_text()
+        assert axis.xaxis.get_major_formatter()(ticks[0]) == first_midnight.strftime("%m/%d")
+    assert visible_date(first) in plotter.fig._suptitle.get_text()
 
 
 @pytest.mark.parametrize("mode", ["day", "period"])
