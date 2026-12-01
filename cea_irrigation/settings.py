@@ -5,8 +5,8 @@ from pathlib import Path
 
 # Constants & Soil Calibration
 BAUDRATE = 9600
-SOIL_WATER_SETPOINT = 40.0  # Auto irrigation starts below this moisture %
-AUTO_TARGET_PCT = 80.0  # Auto irrigation stops at this moisture %
+AUTO_START_MOISTURE_PCT = 20.0  # Start irrigation below this moisture %
+AUTO_STOP_MOISTURE_PCT = 60.0   # Stop irrigation at or above this moisture %
 MAX_WATERING_SEC = 60  # hard safety timeout
 AUTO_MAX_WATERING_SEC = 15
 PUMP_LOCKOUT_SEC = 24 * 60 * 60
@@ -16,8 +16,8 @@ WATERING_RECORD_EVERY = 2  # Save every second fresh telemetry update during wat
 PUMP_FLOW_RATE_MLPS = 200.0 / 30.0  # Measured flow per plant, mL/second
 PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_MLPS / 1000.0
 PUMP_FLOW_RATE_LPH = PUMP_FLOW_RATE_LPS * 3600.0
-DRY_BASELINES = [432.0, 408.0, 427.0, 424.0]
-WET_BASELINES = [136.0, 92.0, 159.0, 160.0]
+DRY_BASELINES = [432.0, 408.0, 436.08, 429.70]
+WET_BASELINES = [136.0, 92.0, 113.18, 117.40]
 
 # Hardware Safety Bounds and Home
 PAN_MIN, PAN_MAX = 0, 130
