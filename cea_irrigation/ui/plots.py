@@ -13,7 +13,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 import numpy as np
 from cea_irrigation.settings import TELEMETRY_DIR
-from cea_irrigation.settings import SOIL_WATER_SETPOINT, AUTO_TARGET_PCT
+from cea_irrigation.settings import AUTO_START_MOISTURE_PCT, AUTO_STOP_MOISTURE_PCT
 from cea_irrigation.telemetry import read_historical_telemetry, telemetry_range_bounds
 from cea_irrigation.ui.widgets import range_date_label
 
@@ -48,7 +48,7 @@ class TelemetryPlotWindow:
         self.master = master
         self.get_telemetry = get_telemetry_fn
         self.range_var = range_var or tk.StringVar(value="min")
-        self.setpoint_var = setpoint_var or getattr(master, "soil_water_setpoint", None)
+        self.setpoint_var = setpoint_var or getattr(master, "auto_start_moisture_pct", None)
         self.stop_setpoint_var = stop_setpoint_var or getattr(master, "soil_water_stop_setpoint", None)
         self.start_date_var = start_date_var  # callables returning dates for period mode
         self.end_date_var = end_date_var
@@ -152,8 +152,8 @@ class TelemetryPlotWindow:
             (line,) = self.ax_moist.plot([], [], color=c, label=f"S{i+1}", **SENSOR_DOTS)
             self.lines_moist.append(line)
 
-        sp = float(self.setpoint_var.get()) if self.setpoint_var else SOIL_WATER_SETPOINT
-        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_TARGET_PCT
+        sp = float(self.setpoint_var.get()) if self.setpoint_var else AUTO_START_MOISTURE_PCT
+        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_STOP_MOISTURE_PCT
         self.line_setpoint = self.ax_moist.axhline(
             sp, color="#e63946", linestyle="--", linewidth=2.5
         )
@@ -240,8 +240,8 @@ class TelemetryPlotWindow:
             (line,) = ax_moist.plot(ts, y_vals, color=c, label=f"S{i+1}", **dot_style)
             self.lines_moist.append(line)
 
-        sp = float(self.setpoint_var.get()) if self.setpoint_var else SOIL_WATER_SETPOINT
-        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_TARGET_PCT
+        sp = float(self.setpoint_var.get()) if self.setpoint_var else AUTO_START_MOISTURE_PCT
+        ssp = float(self.stop_setpoint_var.get()) if self.stop_setpoint_var else AUTO_STOP_MOISTURE_PCT
         self.line_setpoint = ax_moist.axhline(sp, color="#e63946", linestyle="--", linewidth=2.2)
         self.line_stop = ax_moist.axhline(ssp, color="#2ecc71", linestyle="--", linewidth=2.2)
 

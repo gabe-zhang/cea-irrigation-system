@@ -264,6 +264,7 @@ def test_manual_clean_frame_capture(headless_gui, tmp_path, monkeypatch):
 
 def test_auto_irrigation_ticker_auto_vs_manual(headless_gui):
     app = headless_gui
+    app.auto_start_moisture_pct.set(40.0)
     app.telemetry["moisture_pct"] = [30, 100, 100, 100]
     with patch.object(app, "after"), patch.object(app, "_start_auto_watering") as start:
         app.auto_var.set(0)
@@ -286,8 +287,8 @@ def test_auto_watering_selective_channels_and_target_cutoff(headless_gui, tmp_pa
     app.camera.is_available = True
     app.camera.capture_array.return_value = np.zeros((50, 50, 3), dtype=np.uint8)
 
-    # Setpoint is 40.0%
     app.auto_start_moisture_pct.set(40.0)
+    app.soil_water_stop_setpoint.set(80.0)
     # Channel 0: 32% (<40 -> water), Channel 1: 55% (>=40 -> leave), Channel 2: 36% (<40 -> water), Channel 3: 45% (>=40 -> leave)
     app.telemetry["moisture_pct"] = [32.0, 55.0, 36.0, 45.0]
     app._below_threshold_counts = [3, 0, 3, 0]
@@ -336,6 +337,7 @@ def test_auto_watering_safety_timeout(headless_gui, tmp_path, monkeypatch):
     app.camera.capture_array.return_value = np.zeros((50, 50, 3), dtype=np.uint8)
 
     app.auto_start_moisture_pct.set(40.0)
+    app.soil_water_stop_setpoint.set(80.0)
     app.telemetry["moisture_pct"] = [35.0, 50.0, 50.0, 50.0]
     app._below_threshold_counts = [3, 0, 0, 0]
 

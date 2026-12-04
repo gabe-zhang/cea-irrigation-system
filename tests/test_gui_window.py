@@ -6,13 +6,16 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import cea_irrigation.ui.main_window as psc_mod
+from cea_irrigation.settings import (
+    AUTO_START_MOISTURE_PCT,
+    AUTO_STOP_MOISTURE_PCT,
+)
 from cea_irrigation.ui import plots
 from cea_irrigation.telemetry import (
     parse_telemetry_line,
     read_historical_telemetry,
 )
 from cea_irrigation.ui.plots import TelemetryPlotWindow
-from cea_irrigation.ui.main_window import MainWindow, SOIL_WATER_SETPOINT
 
 
 def test_mainwindow_initial_state(headless_app):
@@ -44,13 +47,17 @@ def test_bucket_gauge_fills_from_top_and_clears_on_error(
     frame = "soil,null,null,null,null,water_distance_cm,25.0,water_status,ok"
     app._update_telemetry_ui(parse_telemetry_line(frame), [])
 
-    assert gauge.reading["text"] == "50% full\n25.0 cm gap"
-    assert gauge.gauge.coords(gauge.fill) == [4.0, 4.0, 33.0, 32.0]
+    assert gauge.master is app.gimbal_frame
+    assert gauge.grid_info()["column"] == 2
+    assert gauge.gauge.itemcget(gauge.percentage, "text") == "50%"
+    assert not gauge.reading["text"]
+    assert gauge.gauge.coords(gauge.fill) == [4.0, 4.0, 41.0, 32.0]
     assert gauge.gauge.itemcget(gauge.fill, "state") == tk.NORMAL
 
     frame = frame.replace("25.0,water_status,ok", "null,water_status,no_echo")
     app._update_telemetry_ui(parse_telemetry_line(frame), [])
     assert gauge.reading["text"] == "No echo"
+    assert not gauge.gauge.itemcget(gauge.percentage, "text")
     assert gauge.gauge.itemcget(gauge.fill, "state") == tk.HIDDEN
 
 
@@ -381,8 +388,8 @@ def test_plot_mode_labels_and_window_manager_close(headless_app, tmp_path, monke
 
     for mode, title, fmt in (
         ("day", "Day", "%H:%M"),
-        ("week", "Week", "%m/%d/%Y"),
-        ("month", "Month", "%m/%d/%Y"),
+        ("week", "Week", "%m/%d"),
+        ("month", "Month", "%m/%d"),
     ):
         app.plot_range_var.set(mode)
         assert title in app.plotter.window.title()
@@ -392,7 +399,8 @@ def test_plot_mode_labels_and_window_manager_close(headless_app, tmp_path, monke
     app.period_end = date.today()
     app.plot_range_var.set("period")
     assert "Period" in app.plotter.window.title()
-    assert app.plotter.fig.axes[2].xaxis.get_major_formatter().fmt == "%m/%d/%Y"
+    formatter = app.plotter.fig.axes[2].xaxis.get_major_formatter()
+    assert formatter.fmt == "%m/%d"
 
     close_command = app.plotter.window.protocol("WM_DELETE_WINDOW")
     app.tk.call(close_command)
@@ -508,18 +516,21 @@ def test_read_historical_telemetry_flow_rate_and_events(tmp_path):
 
 def test_plot_window_threshold_lines_and_dynamic_setpoint(headless_app):
     app = headless_app
-    plotter = TelemetryPlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
+    plotter = TelemetryPlotWindow(
+        app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var
+    )
     plotter.toggle(True)
     plotter.window.update()
 
-    # Red dashed setpoint line at 40%, Green dashed stop target line at 80%
     assert plotter.line_setpoint is not None
     assert plotter.line_stop is not None
-    assert list(plotter.line_setpoint.get_ydata()) == [40.0, 40.0]
-    assert list(plotter.line_stop.get_ydata()) == [80.0, 80.0]
+    assert list(plotter.line_setpoint.get_ydata()) == [
+        AUTO_START_MOISTURE_PCT
+    ] * 2
+    assert list(plotter.line_stop.get_ydata()) == [AUTO_STOP_MOISTURE_PCT] * 2
 
     # Dynamic update of setpoint spinbox
-    app.soil_water_setpoint.set(55.0)
+    app.auto_start_moisture_pct.set(55.0)
     plotter.window.update()
     assert list(plotter.line_setpoint.get_ydata()) == [55.0, 55.0]
 
@@ -539,7 +550,7 @@ def test_plot_window_historical_water_volume_axis_and_bars(headless_app, tmp_pat
     generate_mock_data(datetime.now().date(), tmp_path)
 
     app = headless_app
-    plotter = TelemetryPlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.soil_water_setpoint)
+    plotter = TelemetryPlotWindow(app, lambda: [35.0, 45.0, 55.0, 65.0], range_var=app.plot_range_var, setpoint_var=app.auto_start_moisture_pct)
     plotter.toggle(True)
     plotter.window.update()
 
@@ -605,7 +616,7 @@ def test_dropdown_helper_preserves_command_and_cleans_up_trace(headless_app):
 
 
 @pytest.mark.parametrize("variable_name,down_name,up_name,initial,step,low,high,method", [
-    ("soil_water_setpoint", "btn_start_down", "btn_start_up", 40, 5, 10, 90, "SW"),
+    ("auto_start_moisture_pct", "btn_start_down", "btn_start_up", 40, 5, 10, 90, "SW"),
     ("soil_water_stop_setpoint", "btn_off_down", "btn_off_up", 80, 5, 10, 100, "SW"),
     ("pump_duration_var", "btn_off_down", "btn_off_up", 10, 1, 1, 15, "Time"),
 ])

@@ -390,6 +390,7 @@ def test_reopening_gui_preserves_individual_rest_deadlines(watering, gui_app_fac
     clock.advance(3600)
     reopened = gui_app_factory()
     reopened.ser = app.ser
+    reopened.auto_start_moisture_pct.set(app.auto_start_moisture_pct.get())
     assert not reopened.safety.locked
     assert reopened.safety.channel_locked(0)
     assert not reopened.safety.channel_locked(1)

@@ -231,6 +231,8 @@ def watering(gui_app_factory, clock, serial_device, simulated_controller, monkey
     # Refresh the safety timestamp in the deterministic time domain.
     app.safety.last_status = clock.now
     app._test_controller_status = simulated_controller(app)
+    app.auto_start_moisture_pct.set(40.0)
+    app.soil_water_stop_setpoint.set(80.0)
     app.telemetry["moisture_pct"] = [35.8, 37.0, 100.0, 100.0]
     app._below_threshold_counts = [3, 3, 0, 0]
     return app, clock
