@@ -2,6 +2,7 @@
 
 import csv
 import logging
+from math import ceil
 from pathlib import Path
 import subprocess
 from unittest.mock import MagicMock, patch
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from cea_irrigation.settings import DRY_BASELINES
 import cea_irrigation.ui.main_window as gui
 
 
@@ -484,11 +486,12 @@ def test_records_every_second_frame_and_stop_precedes_capture(watering):
 
 def test_serial_reader_queues_each_frame_for_tk_processing(watering, monkeypatch):
     app, clock = watering
+    dry_readings = [ceil(baseline) for baseline in DRY_BASELINES]
+    dry_frame = f"soil,{','.join(map(str, dry_readings))},relays,0000\n".encode()
     frames = (
         b"ACK: ready\n"
         b"soil,400,400,400,400,relays,0000\n"
-        b"soil,432,408,427,424,relays,0000\n"
-    )
+    ) + dry_frame
     app.ser.in_waiting = len(frames)
     app.ser.read.return_value = frames
     queued = []
@@ -508,7 +511,7 @@ def test_serial_reader_queues_each_frame_for_tk_processing(watering, monkeypatch
     app.stop_threads.clear()
     clock.advance(0)
     assert app._telemetry_sequence == 2
-    assert app.telemetry["soil"] == [432, 408, 427, 424]
+    assert app.telemetry["soil"] == dry_readings
     assert app.telemetry["moisture_pct"] == [0.0] * 4
 
 

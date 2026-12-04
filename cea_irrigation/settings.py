@@ -18,12 +18,12 @@ WATERING_RECORD_EVERY = 2  # Save every second fresh telemetry update during wat
 PUMP_FLOW_RATE_MLPS = 200.0 / 30.0  # Measured flow per plant, mL/second
 PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_MLPS / 1000.0
 PUMP_FLOW_RATE_LPH = PUMP_FLOW_RATE_LPS * 3600.0
-DRY_BASELINES = [432.0, 408.0, 436.08, 429.70]
-WET_BASELINES = [136.0, 92.0, 113.18, 117.40]
+DRY_BASELINES = [432.14, 408.12, 436.08, 429.70]
+WET_BASELINES = [136.16, 91.98, 113.18, 117.40]
 
 # Measure from the sensor face to the bucket bottom and maximum water line.
-WATER_EMPTY_GAP_CM = None
-WATER_FULL_GAP_CM = None
+WATER_EMPTY_GAP_CM = 36.4
+WATER_FULL_GAP_CM = 3.4
 
 # Hardware Safety Bounds and Home
 PAN_MIN, PAN_MAX = 0, 130

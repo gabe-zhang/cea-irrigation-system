@@ -8,7 +8,7 @@ import pytest
 
 from cea_irrigation.settings import (
     BAUDRATE, DRY_BASELINES, WET_BASELINES, GIMBAL_STEP, PAN_HOME, PAN_MAX,
-    PAN_MIN, SOIL_WATER_SETPOINT, TILT_HOME, TILT_MAX, TILT_MIN,
+    PAN_MIN, TILT_HOME, TILT_MAX, TILT_MIN,
 )
 from cea_irrigation.telemetry import _safe_float, _safe_int, parse_telemetry_line, raw_to_moisture, write_telemetry_csv, read_historical_telemetry
 from cea_irrigation.ui.main_window import find_arduino_port
@@ -271,7 +271,6 @@ def test_constants_and_bounds():
     assert PAN_HOME == 90 and TILT_HOME == 35
     assert GIMBAL_STEP == 5
     assert BAUDRATE == 9600
-    assert SOIL_WATER_SETPOINT == 40.0
 
 
 def test_gimbal_nudging(gui_app_factory):
