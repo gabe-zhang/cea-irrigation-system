@@ -30,7 +30,6 @@ class WaterGauge(tk.Frame):
         ):
             self.calibration = (empty_gap, full_gap)
 
-        self._timeout_job = None
         self.gauge = tk.Canvas(
             self, width=44, height=64, bg=background, highlightthickness=0,
         )
@@ -46,49 +45,25 @@ class WaterGauge(tk.Frame):
         )
         self.reading = tk.Label(
             self, fg="#343a40", bg=background, wraplength=72,
+            text=("Waiting for sensor" if self.calibration is not None
+                  else "Set empty and full gaps"),
         )
-        self.update_reading(None, None)
+        self.reading.pack(side=tk.LEFT, padx=(4, 0))
 
     def update_reading(
         self, gap: float | None, status: str | None,
     ) -> None:
-        if self._timeout_job is not None:
-            self.after_cancel(self._timeout_job)
-            self._timeout_job = None
-        self.gauge.itemconfigure(self.fill, state=tk.HIDDEN)
-        self.gauge.itemconfigure(self.percentage, text="")
+        if status != "ok" or gap is None or self.calibration is None:
+            return
 
-        if status != "ok" or gap is None:
-            label = "Waiting for sensor"
-            if status and status != "pending":
-                label = (
-                    "Invalid reading" if status == "ok"
-                    else status.replace("_", " ").capitalize()
-                )
-        elif self.calibration is None:
-            label = "Set empty and full gaps"
-        else:
-            empty, full = self.calibration
-            fraction = max(0.0, min(1.0, (empty - gap) / (empty - full)))
-            label = ""
-            self.gauge.itemconfigure(self.percentage, text=f"{fraction:.0%}")
-            if fraction > 0:
-                self.gauge.coords(self.fill, 4, 4, 41, 4 + 56 * fraction)
-                self.gauge.itemconfigure(self.fill, state=tk.NORMAL)
-        self.reading.configure(text=label)
-        if label:
-            self.reading.pack(side=tk.LEFT, padx=(4, 0))
-        else:
-            self.reading.pack_forget()
-        if status is not None:
-            self._timeout_job = self.after(
-                4000, self.update_reading, None, None,
-            )
-
-    def destroy(self) -> None:
-        if self._timeout_job is not None:
-            self.after_cancel(self._timeout_job)
-        super().destroy()
+        empty, full = self.calibration
+        fraction = max(0.0, min(1.0, (empty - gap) / (empty - full)))
+        self.gauge.itemconfigure(self.percentage, text=f"{fraction:.0%}")
+        self.gauge.coords(self.fill, 4, 4, 41, 4 + 56 * fraction)
+        self.gauge.itemconfigure(
+            self.fill, state=tk.NORMAL if fraction > 0 else tk.HIDDEN,
+        )
+        self.reading.pack_forget()
 
 
 def style_dropdown(widget: tk.OptionMenu, variable: tk.StringVar) -> None:

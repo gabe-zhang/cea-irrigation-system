@@ -37,27 +37,41 @@ def test_mainwindow_initial_state(headless_app):
         assert str(btn["state"]) == tk.DISABLED
 
 
-def test_bucket_gauge_fills_from_top_and_clears_on_error(
+def test_bucket_gauge_keeps_last_valid_reading(
     gui_app_factory, monkeypatch,
 ):
     monkeypatch.setattr(psc_mod, "WATER_EMPTY_GAP_CM", 40.0)
     monkeypatch.setattr(psc_mod, "WATER_FULL_GAP_CM", 10.0)
     app = gui_app_factory()
     gauge = app.water_gauge
-    frame = "soil,null,null,null,null,water_distance_cm,25.0,water_status,ok"
-    app._update_telemetry_ui(parse_telemetry_line(frame), [])
+
+    def update(fields):
+        frame = f"soil,null,null,null,null,water_distance_cm,{fields}"
+        app._update_telemetry_ui(parse_telemetry_line(frame), [])
+
+    update("null,water_status,no_echo")
+    assert gauge.reading["text"] == "Waiting for sensor"
+    assert not gauge.gauge.itemcget(gauge.percentage, "text")
+    assert gauge.gauge.itemcget(gauge.fill, "state") == tk.HIDDEN
+
+    update("25.0,water_status,ok")
 
     assert gauge.master is app.gimbal_frame
     assert gauge.grid_info()["column"] == 2
     assert gauge.gauge.itemcget(gauge.percentage, "text") == "50%"
-    assert not gauge.reading["text"]
+    assert not gauge.reading.winfo_manager()
     assert gauge.gauge.coords(gauge.fill) == [4.0, 4.0, 41.0, 32.0]
     assert gauge.gauge.itemcget(gauge.fill, "state") == tk.NORMAL
 
-    frame = frame.replace("25.0,water_status,ok", "null,water_status,no_echo")
-    app._update_telemetry_ui(parse_telemetry_line(frame), [])
-    assert gauge.reading["text"] == "No echo"
-    assert not gauge.gauge.itemcget(gauge.percentage, "text")
+    for fields in ("10.0,water_status,crc_error", "null,water_status,ok"):
+        update(fields)
+        assert gauge.gauge.itemcget(gauge.percentage, "text") == "50%"
+        assert gauge.gauge.coords(gauge.fill) == [4.0, 4.0, 41.0, 32.0]
+        assert gauge.gauge.itemcget(gauge.fill, "state") == tk.NORMAL
+        assert not gauge.reading.winfo_manager()
+
+    update("40.0,water_status,ok")
+    assert gauge.gauge.itemcget(gauge.percentage, "text") == "0%"
     assert gauge.gauge.itemcget(gauge.fill, "state") == tk.HIDDEN
 
 
