@@ -49,7 +49,7 @@ from cea_irrigation.vision import overlays
 from cea_irrigation.safety_state import SafetyState, SAFETY_TAGS
 from cea_irrigation.settings import (
     DATA_DIR, TELEMETRY_DIR, IMAGES_DIR, AUTO_WATERING_DIR,
-    BAUDRATE, SOIL_WATER_SETPOINT, AUTO_TARGET_PCT, MAX_WATERING_SEC,
+    BAUDRATE, AUTO_START_MOISTURE_PCT, AUTO_STOP_MOISTURE_PCT, MAX_WATERING_SEC,
     AUTO_CHECK_INTERVAL_MS, AUTO_START_READINGS, WATERING_RECORD_EVERY, AUTO_MAX_WATERING_SEC,
     PAN_MIN, PAN_MAX, TILT_MIN, TILT_MAX, PAN_HOME, TILT_HOME, GIMBAL_STEP,
     WATER_EMPTY_GAP_CM, WATER_FULL_GAP_CM, parse_interval_to_ms,
@@ -116,10 +116,10 @@ class MainWindow(tk.Tk):
 
         # State Models & Options
         self.auto_var = tk.IntVar(value=1)
-        self.soil_water_setpoint = tk.DoubleVar(value=SOIL_WATER_SETPOINT)
-        self.soil_water_stop_setpoint = tk.DoubleVar(value=AUTO_TARGET_PCT)
-        self.start_setpoint_display = tk.StringVar(value=f"{SOIL_WATER_SETPOINT:.0f}%")
-        self.stop_setpoint_display = tk.StringVar(value=f"{AUTO_TARGET_PCT:.0f}%")
+        self.auto_start_moisture_pct = tk.DoubleVar(value=AUTO_START_MOISTURE_PCT)
+        self.soil_water_stop_setpoint = tk.DoubleVar(value=AUTO_STOP_MOISTURE_PCT)
+        self.start_setpoint_display = tk.StringVar(value=f"{AUTO_START_MOISTURE_PCT:.0f}%")
+        self.stop_setpoint_display = tk.StringVar(value=f"{AUTO_STOP_MOISTURE_PCT:.0f}%")
         self.plot_var = tk.IntVar(value=0)
         self.plot_range_var = tk.StringVar(value="min")
         self.period_start = self.period_end = date.today()
@@ -135,7 +135,7 @@ class MainWindow(tk.Tk):
 
         # Irrigation turn-off method: "SW" (soil %) or "Time" (seconds)
         self.off_method_var = tk.StringVar(value="SW")   # default: soil-based stop
-        self.off_value_display = tk.StringVar(value=f"{AUTO_TARGET_PCT:.0f}%")  # shown in turn-off row
+        self.off_value_display = tk.StringVar(value=f"{AUTO_STOP_MOISTURE_PCT:.0f}%")  # shown in turn-off row
         self.pump_duration_var = tk.IntVar(value=5)        # seconds, 1-60, step 1
         self.pump_duration_display = tk.StringVar(value=" 5 sec")
         self._relay_timers: list[str | None] = []         # after() job IDs, one per relay
@@ -202,7 +202,7 @@ class MainWindow(tk.Tk):
             self,
             lambda: self.telemetry,
             range_var=self.plot_range_var,
-            setpoint_var=self.soil_water_setpoint,
+            setpoint_var=self.auto_start_moisture_pct,
             start_date_var=lambda: self.period_start,
             end_date_var=lambda: self.period_end,
         )
@@ -286,19 +286,19 @@ class MainWindow(tk.Tk):
         try:
             cur = float(self.soil_water_stop_setpoint.get())
         except (ValueError, tk.TclError):
-            cur = AUTO_TARGET_PCT
+            cur = AUTO_STOP_MOISTURE_PCT
         new_val = round(cur + delta, 1)
         new_val = max(10.0, min(100.0, new_val))
         self.soil_water_stop_setpoint.set(new_val)
 
     def _adjust_start_setpoint(self, delta: float) -> None:
         try:
-            cur = float(self.soil_water_setpoint.get())
+            cur = float(self.auto_start_moisture_pct.get())
         except (ValueError, tk.TclError):
-            cur = SOIL_WATER_SETPOINT
+            cur = AUTO_START_MOISTURE_PCT
         new_val = round(cur + delta, 1)
         new_val = max(10.0, min(90.0, new_val))
-        self.soil_water_setpoint.set(new_val)
+        self.auto_start_moisture_pct.set(new_val)
 
     def _adjust_duration(self, delta: int) -> None:
         """Adjust pump duration within the current mode's limit."""
@@ -320,7 +320,7 @@ class MainWindow(tk.Tk):
 
     def _update_setpoint_displays(self, *_args) -> None:
         """Keep the large threshold readouts synchronized with their variables."""
-        self.start_setpoint_display.set(f"{float(self.soil_water_setpoint.get()):.0f}%")
+        self.start_setpoint_display.set(f"{float(self.auto_start_moisture_pct.get()):.0f}%")
         self.stop_setpoint_display.set(f"{float(self.soil_water_stop_setpoint.get()):.0f}%")
         # Also keep the turn-off row value label in sync when SW is active
         if hasattr(self, "off_method_var") and self.off_method_var.get() == "SW":
@@ -463,7 +463,7 @@ class MainWindow(tk.Tk):
             height=2, command=lambda: (self.auto_var.set(1), self._on_auto_toggle())
         )
         self.btn_manual_mode.grid(row=0, column=0, sticky="ew", padx=(6, 3), pady=0)
-        self.soil_water_setpoint.trace_add("write", self._update_setpoint_displays)
+        self.auto_start_moisture_pct.trace_add("write", self._update_setpoint_displays)
         self.soil_water_stop_setpoint.trace_add("write", self._update_setpoint_displays)
         # Sync off_value_display when off_method changes
         self.off_method_var.trace_add("write", self._on_off_method_change)
@@ -600,6 +600,11 @@ class MainWindow(tk.Tk):
         )
         self.lbl_gimbal.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
 
+        self.water_gauge = WaterGauge(
+            self.gimbal_frame, WATER_EMPTY_GAP_CM, WATER_FULL_GAP_CM,
+        )
+        self.water_gauge.grid(row=0, column=2, padx=4, pady=4)
+
         gcfg = {
             "font": ("arial", 30, "bold"), "bd": 3, "bg": "#495057", "fg": "white",
             "activebackground": "#6c757d", "activeforeground": "white"
@@ -703,11 +708,6 @@ class MainWindow(tk.Tk):
         )
         self.btn_exit.pack(side=tk.RIGHT, padx=14, pady=10)
 
-        self.water_gauge = WaterGauge(
-            bar, WATER_EMPTY_GAP_CM, WATER_FULL_GAP_CM,
-        )
-        self.water_gauge.pack(side=tk.RIGHT, padx=(8, 4))
-
         row1 = tk.Frame(bar, bg="#1a1d20")
         row1.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(6, 0))
         tk.Label(row1, text="ENV:", font=OUTPUT_FONT, fg="#90e0ef", bg="#1a1d20").pack(side=tk.LEFT, padx=(0, 12))
@@ -774,7 +774,7 @@ class MainWindow(tk.Tk):
                 self._below_threshold_counts = [0] * len(self.water_vars)
                 return
             moistures = self.telemetry.get("moisture_pct", [])
-            setpoint = float(self.soil_water_setpoint.get())
+            setpoint = float(self.auto_start_moisture_pct.get())
             previous = self._below_threshold_counts
             self._below_threshold_counts = [
                 (previous[ch] if ch < len(previous) else 0) + 1
@@ -794,7 +794,7 @@ class MainWindow(tk.Tk):
         if not self.safety.can_water or not self.auto_var.get() or self._auto_watering_active:
             return
         moistures = self.telemetry.get("moisture_pct", [])
-        setpoint = float(self.soil_water_setpoint.get())
+        setpoint = float(self.auto_start_moisture_pct.get())
         active_channels = [
             ch for ch, m in enumerate(moistures[:len(self.water_vars)])
             if not self.safety.channel_locked(ch) and m is not None and m < setpoint
@@ -1261,7 +1261,7 @@ class MainWindow(tk.Tk):
                     self._record_watering_image(run_dir)
         else:
             # A wet/missing reading between ticker checks breaks the dry streak.
-            setpoint = float(self.soil_water_setpoint.get())
+            setpoint = float(self.auto_start_moisture_pct.get())
             for ch in range(len(self._below_threshold_counts)):
                 if (self.safety.channel_locked(ch) or not self.auto_var.get()
                         or ch >= len(moist) or moist[ch] is None or moist[ch] >= setpoint):

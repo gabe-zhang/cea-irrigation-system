@@ -28,12 +28,7 @@ from cea_irrigation.ui import plots
 from cea_irrigation.telemetry import read_historical_telemetry
 from cea_irrigation.settings import parse_interval_to_ms
 from cea_irrigation.ui.plots import TelemetryPlotWindow
-from cea_irrigation.ui.main_window import (
-    MainWindow,
-    AUTO_MAX_WATERING_SEC,
-    AUTO_TARGET_PCT,
-    SOIL_WATER_SETPOINT,
-)
+from cea_irrigation.ui.main_window import AUTO_MAX_WATERING_SEC
 
 
 # --- 1. Interval Parser Tests ---
@@ -292,7 +287,7 @@ def test_auto_watering_selective_channels_and_target_cutoff(headless_gui, tmp_pa
     app.camera.capture_array.return_value = np.zeros((50, 50, 3), dtype=np.uint8)
 
     # Setpoint is 40.0%
-    app.soil_water_setpoint.set(40.0)
+    app.auto_start_moisture_pct.set(40.0)
     # Channel 0: 32% (<40 -> water), Channel 1: 55% (>=40 -> leave), Channel 2: 36% (<40 -> water), Channel 3: 45% (>=40 -> leave)
     app.telemetry["moisture_pct"] = [32.0, 55.0, 36.0, 45.0]
     app._below_threshold_counts = [3, 0, 3, 0]
@@ -340,7 +335,7 @@ def test_auto_watering_safety_timeout(headless_gui, tmp_path, monkeypatch):
     app.camera.is_available = True
     app.camera.capture_array.return_value = np.zeros((50, 50, 3), dtype=np.uint8)
 
-    app.soil_water_setpoint.set(40.0)
+    app.auto_start_moisture_pct.set(40.0)
     app.telemetry["moisture_pct"] = [35.0, 50.0, 50.0, 50.0]
     app._below_threshold_counts = [3, 0, 0, 0]
 
@@ -475,24 +470,24 @@ def test_spinbox_large_buttons_and_gimbal_shrink(headless_gui):
     assert hasattr(app, "btn_start_up")
 
     # 2. Test turn on (start setpoint) adjustment buttons
-    app.soil_water_setpoint.set(40.0)
+    app.auto_start_moisture_pct.set(40.0)
     app.btn_start_up.invoke()
-    assert app.soil_water_setpoint.get() == 45.0
+    assert app.auto_start_moisture_pct.get() == 45.0
     app.btn_start_down.invoke()
-    assert app.soil_water_setpoint.get() == 40.0
+    assert app.auto_start_moisture_pct.get() == 40.0
 
     # Bounds clamping for start setpoint (10.0 to 90.0)
-    app.soil_water_setpoint.set(88.0)
+    app.auto_start_moisture_pct.set(88.0)
     app.btn_start_up.invoke()
-    assert app.soil_water_setpoint.get() == 90.0
+    assert app.auto_start_moisture_pct.get() == 90.0
     app.btn_start_up.invoke()
-    assert app.soil_water_setpoint.get() == 90.0
+    assert app.auto_start_moisture_pct.get() == 90.0
 
-    app.soil_water_setpoint.set(12.0)
+    app.auto_start_moisture_pct.set(12.0)
     app.btn_start_down.invoke()
-    assert app.soil_water_setpoint.get() == 10.0
+    assert app.auto_start_moisture_pct.get() == 10.0
     app.btn_start_down.invoke()
-    assert app.soil_water_setpoint.get() == 10.0
+    assert app.auto_start_moisture_pct.get() == 10.0
 
     # 3. Test turn off (stop setpoint) adjustment buttons
     app.soil_water_stop_setpoint.set(80.0)

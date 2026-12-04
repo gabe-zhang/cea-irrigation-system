@@ -20,7 +20,7 @@ class WaterGauge(tk.Frame):
         self, parent: tk.Widget, empty_gap: float | None,
         full_gap: float | None,
     ) -> None:
-        background = "#1a1d20"
+        background = parent.cget("bg")
         super().__init__(parent, bg=background)
         self.calibration = None
         if (
@@ -32,25 +32,22 @@ class WaterGauge(tk.Frame):
 
         self._timeout_job = None
         self.gauge = tk.Canvas(
-            self, width=36, height=64, bg=background, highlightthickness=0,
+            self, width=44, height=64, bg=background, highlightthickness=0,
         )
-        self.gauge.pack(side=tk.LEFT, padx=(0, 8))
+        self.gauge.pack(side=tk.LEFT)
         self.gauge.create_rectangle(
-            2, 2, 34, 62, fill="#252f3b", outline="#68798a",
+            2, 2, 42, 62, fill="#252f3b", outline="#68798a",
         )
         self.fill = self.gauge.create_rectangle(
-            4, 4, 33, 60, fill="#2898ee", width=0, state=tk.HIDDEN,
+            4, 4, 41, 60, fill="#1268a9", width=0, state=tk.HIDDEN,
         )
-        text = tk.Frame(self, bg=background)
-        text.pack(side=tk.LEFT)
-        tk.Label(
-            text, text="Water bucket", fg="#e4effa", bg=background,
-            font=("Arial", 11, "bold"),
-        ).pack(anchor=tk.W)
+        self.percentage = self.gauge.create_text(
+            22, 32, fill="white", font=("Arial", 9, "bold"),
+        )
         self.reading = tk.Label(
-            text, fg="#a8c8e5", bg=background, text="Waiting for sensor",
+            self, fg="#343a40", bg=background, wraplength=72,
         )
-        self.reading.pack(anchor=tk.W)
+        self.update_reading(None, None)
 
     def update_reading(
         self, gap: float | None, status: str | None,
@@ -59,6 +56,7 @@ class WaterGauge(tk.Frame):
             self.after_cancel(self._timeout_job)
             self._timeout_job = None
         self.gauge.itemconfigure(self.fill, state=tk.HIDDEN)
+        self.gauge.itemconfigure(self.percentage, text="")
 
         if status != "ok" or gap is None:
             label = "Waiting for sensor"
@@ -68,15 +66,20 @@ class WaterGauge(tk.Frame):
                     else status.replace("_", " ").capitalize()
                 )
         elif self.calibration is None:
-            label = f"{gap:.1f} cm gap\nSet empty and full gaps"
+            label = "Set empty and full gaps"
         else:
             empty, full = self.calibration
             fraction = max(0.0, min(1.0, (empty - gap) / (empty - full)))
-            label = f"{fraction:.0%} full\n{gap:.1f} cm gap"
+            label = ""
+            self.gauge.itemconfigure(self.percentage, text=f"{fraction:.0%}")
             if fraction > 0:
-                self.gauge.coords(self.fill, 4, 4, 33, 4 + 56 * fraction)
+                self.gauge.coords(self.fill, 4, 4, 41, 4 + 56 * fraction)
                 self.gauge.itemconfigure(self.fill, state=tk.NORMAL)
         self.reading.configure(text=label)
+        if label:
+            self.reading.pack(side=tk.LEFT, padx=(4, 0))
+        else:
+            self.reading.pack_forget()
         if status is not None:
             self._timeout_job = self.after(
                 4000, self.update_reading, None, None,
