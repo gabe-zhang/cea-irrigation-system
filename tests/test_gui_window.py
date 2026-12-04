@@ -7,7 +7,10 @@ import pytest
 
 import cea_irrigation.ui.main_window as psc_mod
 from cea_irrigation.ui import plots
-from cea_irrigation.telemetry import read_historical_telemetry
+from cea_irrigation.telemetry import (
+    parse_telemetry_line,
+    read_historical_telemetry,
+)
 from cea_irrigation.ui.plots import TelemetryPlotWindow
 from cea_irrigation.ui.main_window import MainWindow, SOIL_WATER_SETPOINT
 
@@ -29,6 +32,26 @@ def test_mainwindow_initial_state(headless_app):
     # Relays should be disabled when in AUTO mode
     for btn in app.water_btns:
         assert str(btn["state"]) == tk.DISABLED
+
+
+def test_bucket_gauge_fills_from_top_and_clears_on_error(
+    gui_app_factory, monkeypatch,
+):
+    monkeypatch.setattr(psc_mod, "WATER_EMPTY_GAP_CM", 40.0)
+    monkeypatch.setattr(psc_mod, "WATER_FULL_GAP_CM", 10.0)
+    app = gui_app_factory()
+    gauge = app.water_gauge
+    frame = "soil,null,null,null,null,water_distance_cm,25.0,water_status,ok"
+    app._update_telemetry_ui(parse_telemetry_line(frame), [])
+
+    assert gauge.reading["text"] == "50% full\n25.0 cm gap"
+    assert gauge.gauge.coords(gauge.fill) == [4.0, 4.0, 33.0, 32.0]
+    assert gauge.gauge.itemcget(gauge.fill, "state") == tk.NORMAL
+
+    frame = frame.replace("25.0,water_status,ok", "null,water_status,no_echo")
+    app._update_telemetry_ui(parse_telemetry_line(frame), [])
+    assert gauge.reading["text"] == "No echo"
+    assert gauge.gauge.itemcget(gauge.fill, "state") == tk.HIDDEN
 
 
 def test_mainwindow_auto_manual_toggle(headless_app):

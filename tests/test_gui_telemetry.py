@@ -1,5 +1,6 @@
 """Unit tests for GUI telemetry parsing, calibration, serial commands, and core logic."""
 
+import csv
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -84,6 +85,24 @@ def test_parse_tagged_short_soil():
     assert data["soil"] == [410, 420, None, None]
     assert data["soil_temp"] == 22.0
     assert data["relays"] == "0011"
+
+
+@pytest.mark.parametrize(
+    "fields,expected_gap,expected_status",
+    [
+        ("water_distance_cm,18.3,water_status,ok,", 18.3, "ok"),
+        ("water_distance_cm,null,water_status,no_echo,", None, "no_echo"),
+        ("water_status,crc_error,water_distance_cm,18.3,", None, "crc_error"),
+        ("water_status,ok,water_distance_cm,inf,", None, "ok"),
+        ("", None, None),
+    ],
+)
+def test_parse_water_telemetry(fields, expected_gap, expected_status):
+    data = parse_telemetry_line(f"soil,410,420,{fields}relays,0011")
+    assert data["soil"] == [410, 420, None, None]
+    assert data["relays"] == "0011"
+    assert data["water_distance_cm"] == expected_gap
+    assert data["water_status"] == expected_status
 
 
 def test_parse_ignore_system_and_invalid():
@@ -196,6 +215,24 @@ def test_csv_write_failure_is_logged_without_raising(tmp_path, caplog):
     event = next(record for record in caplog.records if getattr(record, "event", None) == "telemetry.write_failed")
     assert event.context == {"directory": missing_directory}
     assert event.exc_info is not None
+
+
+def test_water_telemetry_preserves_legacy_daily_csv(tmp_path):
+    day = datetime.now().strftime("%Y%m%d")
+    old_file = tmp_path / f"telemetry_{day}.csv"
+    old_contents = "timestamp,soil1_raw\n2026-01-01T12:00:00,410\n"
+    old_file.write_text(old_contents, encoding="utf-8")
+
+    data = {"water_distance_cm": 18.3, "water_status": "ok"}
+    write_telemetry_csv(tmp_path, data, [])
+    write_telemetry_csv(tmp_path, {"water_status": "no_echo"}, [])
+
+    assert old_file.read_text(encoding="utf-8") == old_contents
+    new_file = tmp_path / f"telemetry_{day}_water.csv"
+    with new_file.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["water_distance_cm"] for row in rows] == ["18.3", "null"]
+    assert [row["water_status"] for row in rows] == ["ok", "no_echo"]
 
 
 @pytest.mark.parametrize("data,moist,expected", [

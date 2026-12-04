@@ -8,6 +8,7 @@
 #include <dht.h>
 #include <Wire.h>
 #include <DFRobot_VEML7700.h>
+#include <SoftwareSerial.h>
 #include "PumpSafety.h"
 #include "SafetyStorage.h"
 #include <EEPROM.h>
@@ -121,6 +122,80 @@ bool hasValidSoilTemp   = false;
 // ── Telemetry Timing ─────────────────────────────────────────────────
 const unsigned long TELEMETRY_INTERVAL = 1000;
 unsigned long lastTelemetryTime = 0;
+
+// SEN0754: green (sensor TX) to D6, blue (sensor RX) to D11.
+SoftwareSerial waterSerial(6, 11);
+constexpr unsigned long WATER_TIMEOUT_MS = 100;
+// Modbus read of the real-time distance register (0x0101).
+constexpr uint8_t WATER_REQUEST[] = {
+  0x01, 0x03, 0x01, 0x01, 0x00, 0x01, 0xD4, 0x36
+};
+unsigned long waterRequestTime = 0;
+bool waterRequested = false;
+bool waterWaiting = false;
+uint8_t waterReply[7];
+uint8_t waterReplyLength = 0;
+uint16_t waterDistanceMm = 0;
+const __FlashStringHelper* waterStatus = nullptr;
+bool hasWaterDistance = false;
+
+void finishWaterSample(const __FlashStringHelper* status) {
+  waterStatus = status;
+  waterWaiting = false;
+  waterSerial.stopListening();
+}
+
+void updateWaterDistance(unsigned long now) {
+  if (!waterWaiting) {
+    // Sample between telemetry bursts, away from the DHT and I2C reads.
+    if (waterRequested || now - lastTelemetryTime < TELEMETRY_INTERVAL / 2) return;
+    waterRequested = true;
+    waterWaiting = true;
+    waterRequestTime = now;
+    waterReplyLength = 0;
+    waterSerial.listen();
+    waterSerial.write(WATER_REQUEST, sizeof(WATER_REQUEST));
+    return;
+  }
+
+  for (int remaining = waterSerial.available(); remaining > 0; --remaining) {
+    const uint8_t value = waterSerial.read();
+    if (waterReplyLength == 0 && value != 0x01) continue;
+    waterReply[waterReplyLength++] = value;
+    if (waterReplyLength < sizeof(waterReply)) continue;
+
+    uint16_t crc = 0xFFFF;
+    for (uint8_t i = 0; i < sizeof(waterReply) - 2; ++i) {
+      crc ^= waterReply[i];
+      for (uint8_t bit = 0; bit < 8; ++bit) {
+        crc = (crc >> 1) ^ ((crc & 1) ? 0xA001 : 0);
+      }
+    }
+
+    hasWaterDistance = false;
+    if (waterReply[1] != 0x03 || waterReply[2] != 0x02) {
+      finishWaterSample(F("bad_reply"));
+    } else if (lowByte(crc) != waterReply[5] || highByte(crc) != waterReply[6]) {
+      finishWaterSample(F("crc_error"));
+    } else {
+      waterDistanceMm = word(waterReply[3], waterReply[4]);
+      if (waterDistanceMm == 0xFFFD) {
+        finishWaterSample(F("no_echo"));
+      } else if (waterDistanceMm == 0xFFFE) {
+        finishWaterSample(F("interference"));
+      } else {
+        hasWaterDistance = true;
+        finishWaterSample(F("ok"));
+      }
+    }
+    return;
+  }
+
+  if (now - waterRequestTime >= WATER_TIMEOUT_MS) {
+    hasWaterDistance = false;
+    finishWaterSample(F("timeout"));
+  }
+}
 
 /**
  * Test if an analog pin has an active sensor via internal pullup.
@@ -266,6 +341,10 @@ void broadcastTelemetry() {
   printTaggedValue("temp",      hasValidDHT,      lastValidTemp);
   printTaggedValue("humi",      hasValidDHT,      lastValidHumi);
   printTaggedValue("light",     hasValidLight,     lastValidLux);
+  printTaggedValue("water_distance_cm", hasWaterDistance, waterDistanceMm / 10.0);
+  Serial.print(F("water_status,"));
+  Serial.print(waterStatus ? waterStatus : F("pending"));
+  Serial.print(',');
 
   Serial.print("relays,");
   Serial.print(relayStates);
@@ -415,7 +494,7 @@ void setup() {
   moveServo(PAN,  servos[PAN].homeAngle);
   moveServo(TILT, servos[TILT].homeAngle);
 
-  Serial.println(F("FORMAT: soil,s1,s2,s3,s4,soil_temp,val,temp,val,humi,val,light,val,relays,mask,pan,val,tilt,val,safety_version,val,safety_locked,val,safety_generation,val,safety_source,val,safety_channels,val"));
+  Serial.println(F("FORMAT: soil,s1,s2,s3,s4,soil_temp,val,temp,val,humi,val,light,val,water_distance_cm,val,water_status,val,relays,mask,pan,val,tilt,val,safety_version,val,safety_locked,val,safety_generation,val,safety_source,val,safety_channels,val"));
 
   delay(500);
   Wire.begin();
@@ -424,18 +503,22 @@ void setup() {
   updateDHT();
   updateSoilTemp();
   updateLight();
+  waterSerial.begin(115200);
+  waterSerial.stopListening();
   broadcastTelemetry();
   lastTelemetryTime = millis();
 }
 
 void loop() {
   checkPumpSafety();
-  updateSoilTemp();
   checkServoDetach();
 
+  // OneWire briefly masks interrupts that SoftwareSerial needs to receive.
+  if (!waterWaiting) updateSoilTemp();
   unsigned long currentMillis = millis();
   if (currentMillis - lastTelemetryTime >= TELEMETRY_INTERVAL) {
     lastTelemetryTime = currentMillis;
+    waterRequested = false;
     updateDHT();
     updateLight();
     broadcastTelemetry();
@@ -443,4 +526,5 @@ void loop() {
 
   handleSerialCommands();
   checkPumpSafety();
+  updateWaterDistance(millis());
 }

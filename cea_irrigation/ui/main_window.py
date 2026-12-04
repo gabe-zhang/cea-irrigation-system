@@ -52,10 +52,11 @@ from cea_irrigation.settings import (
     BAUDRATE, SOIL_WATER_SETPOINT, AUTO_TARGET_PCT, MAX_WATERING_SEC,
     AUTO_CHECK_INTERVAL_MS, AUTO_START_READINGS, WATERING_RECORD_EVERY, AUTO_MAX_WATERING_SEC,
     PAN_MIN, PAN_MAX, TILT_MIN, TILT_MAX, PAN_HOME, TILT_HOME, GIMBAL_STEP,
-    parse_interval_to_ms,
+    WATER_EMPTY_GAP_CM, WATER_FULL_GAP_CM, parse_interval_to_ms,
 )
 from cea_irrigation.telemetry import parse_telemetry_line, raw_to_moisture, write_telemetry_csv
 from cea_irrigation.ui.widgets import style_dropdown, Calendar, DateRangePicker, range_date_label
+from cea_irrigation.ui.widgets import WaterGauge
 from cea_irrigation.ui.plots import TelemetryPlotWindow, AIR_TEMP_COLOR, DARK_YELLOW, HUMIDITY_COLOR, LIGHT_COLOR, OUTPUT_FONT
 
 logger = logging.getLogger("cea_irrigation.gui")
@@ -702,6 +703,11 @@ class MainWindow(tk.Tk):
         )
         self.btn_exit.pack(side=tk.RIGHT, padx=14, pady=10)
 
+        self.water_gauge = WaterGauge(
+            bar, WATER_EMPTY_GAP_CM, WATER_FULL_GAP_CM,
+        )
+        self.water_gauge.pack(side=tk.RIGHT, padx=(8, 4))
+
         row1 = tk.Frame(bar, bg="#1a1d20")
         row1.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(6, 0))
         tk.Label(row1, text="ENV:", font=OUTPUT_FONT, fg="#90e0ef", bg="#1a1d20").pack(side=tk.LEFT, padx=(0, 12))
@@ -1206,6 +1212,9 @@ class MainWindow(tk.Tk):
             logger.exception("Cannot open serial connection", extra={"event": "serial.connection_failed", "context": {"port": port}})
 
     def _update_telemetry_ui(self, data: dict, moist: list[float | None]) -> None:
+        self.water_gauge.update_reading(
+            data.get("water_distance_cm"), data.get("water_status"),
+        )
         st, at, ah, lv = data.get("soil_temp"), data.get("temp"), data.get("humidity"), data.get("light")
         self.lbl_soil_temp.config(text=f"Soil: {st:.1f}°C" if st is not None else "Soil: N/A")
         self.lbl_air_temp.config(text=f"Air: {at:.1f}°C" if at is not None else "Air: N/A")

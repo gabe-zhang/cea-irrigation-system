@@ -7,6 +7,8 @@ from pathlib import Path
 BAUDRATE = 9600
 AUTO_START_MOISTURE_PCT = 20.0  # Start irrigation below this moisture %
 AUTO_STOP_MOISTURE_PCT = 60.0   # Stop irrigation at or above this moisture %
+SOIL_WATER_SETPOINT = AUTO_START_MOISTURE_PCT
+AUTO_TARGET_PCT = AUTO_STOP_MOISTURE_PCT
 MAX_WATERING_SEC = 60  # hard safety timeout
 AUTO_MAX_WATERING_SEC = 15
 PUMP_LOCKOUT_SEC = 24 * 60 * 60
@@ -18,6 +20,10 @@ PUMP_FLOW_RATE_LPS = PUMP_FLOW_RATE_MLPS / 1000.0
 PUMP_FLOW_RATE_LPH = PUMP_FLOW_RATE_LPS * 3600.0
 DRY_BASELINES = [432.0, 408.0, 436.08, 429.70]
 WET_BASELINES = [136.0, 92.0, 113.18, 117.40]
+
+# Measure from the sensor face to the bucket bottom and maximum water line.
+WATER_EMPTY_GAP_CM = None
+WATER_FULL_GAP_CM = None
 
 # Hardware Safety Bounds and Home
 PAN_MIN, PAN_MAX = 0, 130

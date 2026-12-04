@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import logging
+from math import isfinite
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from cea_irrigation.settings import DRY_BASELINES, WET_BASELINES, PAN_HOME, TILT
 from cea_irrigation.safety_state import SAFETY_TAGS
 
 logger = logging.getLogger("cea_irrigation.gui")
+
+WATER_TAGS = ("water_distance_cm", "water_status")
 
 def _safe_float(val: str | None) -> float | None:
     """Convert string to float, treating 'null', 'none', 'nan', or empty as None."""
@@ -54,6 +57,8 @@ def parse_telemetry_line(raw_line: str) -> dict | None:
         "temp": None,
         "humidity": None,
         "light": None,
+        "water_distance_cm": None,
+        "water_status": None,
         "relays": "0000",
         "pan": PAN_HOME,
         "tilt": TILT_HOME,
@@ -65,7 +70,11 @@ def parse_telemetry_line(raw_line: str) -> dict | None:
             if tag == "soil":
                 soil_vals, j = [], i + 1
                 while j < n and len(soil_vals) < 4:
-                    if tokens[j].lower() in ("soil_temp", "temp", "air_temp", "humi", "humidity", "light", "relays", "pan", "tilt", *SAFETY_TAGS):
+                    if tokens[j].lower() in (
+                        "soil_temp", "temp", "air_temp", "humi", "humidity",
+                        "light", "relays", "pan", "tilt", *WATER_TAGS,
+                        *SAFETY_TAGS,
+                    ):
                         break
                     soil_vals.append(_safe_int(tokens[j]))
                     j += 1
@@ -83,6 +92,14 @@ def parse_telemetry_line(raw_line: str) -> dict | None:
             elif tag == "light" and i + 1 < n:
                 data["light"] = _safe_int(tokens[i + 1])
                 i += 2
+            elif tag == "water_distance_cm" and i + 1 < n:
+                gap = _safe_float(tokens[i + 1])
+                if gap is not None and isfinite(gap) and gap >= 0:
+                    data[tag] = gap
+                i += 2
+            elif tag == "water_status" and i + 1 < n:
+                data[tag] = tokens[i + 1].lower() or None
+                i += 2
             elif tag == "relays" and i + 1 < n:
                 data["relays"] = tokens[i + 1].strip()
                 i += 2
@@ -97,6 +114,8 @@ def parse_telemetry_line(raw_line: str) -> dict | None:
                 i += 2
             else:
                 i += 1
+        if data["water_status"] != "ok":
+            data["water_distance_cm"] = None
         return data
     except Exception:
         return None
@@ -118,14 +137,21 @@ def write_telemetry_csv(telemetry_dir: Path, data: dict, moist: list[float | Non
     """Append a telemetry record to daily CSV file in telemetry_dir with a single header row."""
     try:
         csv_path = telemetry_dir / f"telemetry_{datetime.now().strftime('%Y%m%d')}.csv"
+        if csv_path.exists() and csv_path.stat().st_size:
+            with csv_path.open(encoding="utf-8", newline="") as existing:
+                columns = next(csv.reader(existing), [])
+            if columns[-2:] != list(WATER_TAGS):
+                csv_path = csv_path.with_stem(f"{csv_path.stem}_water")
         write_header = not csv_path.exists() or csv_path.stat().st_size == 0
-        with csv_path.open("a", encoding="utf-8") as f:
+        with csv_path.open("a", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
             if write_header:
-                f.write(
-                    "timestamp,soil1_raw,soil2_raw,soil3_raw,soil4_raw,"
-                    "soil1_pct,soil2_pct,soil3_pct,soil4_pct,"
-                    "soil_temp_c,air_temp_c,humidity_pct,light,relays,pan_deg,tilt_deg\n"
-                )
+                writer.writerow([
+                    "timestamp", "soil1_raw", "soil2_raw", "soil3_raw",
+                    "soil4_raw", "soil1_pct", "soil2_pct", "soil3_pct",
+                    "soil4_pct", "soil_temp_c", "air_temp_c", "humidity_pct",
+                    "light", "relays", "pan_deg", "tilt_deg", *WATER_TAGS,
+                ])
             s_raw = [(str(v) if v is not None else "null") for v in (data.get("soil", []) + [None] * 4)[:4]]
             s_pct = [(f"{m:.1f}" if m is not None else "null") for m in (moist + [None] * 4)[:4]]
             st = f"{data['soil_temp']:.1f}" if data.get("soil_temp") is not None else "null"
@@ -135,7 +161,12 @@ def write_telemetry_csv(telemetry_dir: Path, data: dict, moist: list[float | Non
             row = [datetime.now().strftime("%Y-%m-%d %H:%M:%S")] + s_raw + s_pct + [
                 st, at, ah, lv, data.get("relays", "0000"), str(data.get("pan", PAN_HOME)), str(data.get("tilt", TILT_HOME))
             ]
-            f.write(",".join(row) + "\n")
+            gap = data.get("water_distance_cm")
+            row += [
+                f"{gap:.1f}" if gap is not None else "null",
+                data.get("water_status") or "null",
+            ]
+            writer.writerow(row)
     except Exception:
         logger.exception("Cannot write telemetry CSV", extra={"event": "telemetry.write_failed", "context": {"directory": telemetry_dir}, "rate_limit": True})
 

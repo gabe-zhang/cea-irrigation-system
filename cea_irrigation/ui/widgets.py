@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from datetime import date, datetime, timedelta
+from math import isfinite
 import tkinter as tk
 from tkinter import ttk
 from cea_irrigation.telemetry import telemetry_range_bounds
@@ -10,6 +11,82 @@ try:
     from tkcalendar import Calendar
 except ImportError:
     Calendar = None
+
+
+class WaterGauge(tk.Frame):
+    """Show bucket depth as a top-down fill using two measured gaps."""
+
+    def __init__(
+        self, parent: tk.Widget, empty_gap: float | None,
+        full_gap: float | None,
+    ) -> None:
+        background = "#1a1d20"
+        super().__init__(parent, bg=background)
+        self.calibration = None
+        if (
+            empty_gap is not None and full_gap is not None
+            and isfinite(empty_gap) and isfinite(full_gap)
+            and 0 <= full_gap < empty_gap
+        ):
+            self.calibration = (empty_gap, full_gap)
+
+        self._timeout_job = None
+        self.gauge = tk.Canvas(
+            self, width=36, height=64, bg=background, highlightthickness=0,
+        )
+        self.gauge.pack(side=tk.LEFT, padx=(0, 8))
+        self.gauge.create_rectangle(
+            2, 2, 34, 62, fill="#252f3b", outline="#68798a",
+        )
+        self.fill = self.gauge.create_rectangle(
+            4, 4, 33, 60, fill="#2898ee", width=0, state=tk.HIDDEN,
+        )
+        text = tk.Frame(self, bg=background)
+        text.pack(side=tk.LEFT)
+        tk.Label(
+            text, text="Water bucket", fg="#e4effa", bg=background,
+            font=("Arial", 11, "bold"),
+        ).pack(anchor=tk.W)
+        self.reading = tk.Label(
+            text, fg="#a8c8e5", bg=background, text="Waiting for sensor",
+        )
+        self.reading.pack(anchor=tk.W)
+
+    def update_reading(
+        self, gap: float | None, status: str | None,
+    ) -> None:
+        if self._timeout_job is not None:
+            self.after_cancel(self._timeout_job)
+            self._timeout_job = None
+        self.gauge.itemconfigure(self.fill, state=tk.HIDDEN)
+
+        if status != "ok" or gap is None:
+            label = "Waiting for sensor"
+            if status and status != "pending":
+                label = (
+                    "Invalid reading" if status == "ok"
+                    else status.replace("_", " ").capitalize()
+                )
+        elif self.calibration is None:
+            label = f"{gap:.1f} cm gap\nSet empty and full gaps"
+        else:
+            empty, full = self.calibration
+            fraction = max(0.0, min(1.0, (empty - gap) / (empty - full)))
+            label = f"{fraction:.0%} full\n{gap:.1f} cm gap"
+            if fraction > 0:
+                self.gauge.coords(self.fill, 4, 4, 33, 4 + 56 * fraction)
+                self.gauge.itemconfigure(self.fill, state=tk.NORMAL)
+        self.reading.configure(text=label)
+        if status is not None:
+            self._timeout_job = self.after(
+                4000, self.update_reading, None, None,
+            )
+
+    def destroy(self) -> None:
+        if self._timeout_job is not None:
+            self.after_cancel(self._timeout_job)
+        super().destroy()
+
 
 def style_dropdown(widget: tk.OptionMenu, variable: tk.StringVar) -> None:
     """Decorate the selected label while leaving menu values and callbacks intact."""
